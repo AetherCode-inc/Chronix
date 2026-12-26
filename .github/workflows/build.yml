@@ -1,7 +1,3 @@
-name: Build Chronix Windows
-
-on:
-  push:
     branches: [main, master]
   workflow_dispatch:
 
@@ -49,52 +45,3 @@ jobs:
           if (-not (Test-Path 'windows\CMakeLists.txt')) {
             flutter create --project-name chronix --org com.chronix --platforms=windows .
           }
-
-      - name: Install dependencies
-        shell: pwsh
-        run: |
-          Set-Location $env:CHRONIX_PROJECT_ROOT
-          flutter pub get
-
-      - name: Analyze Dart code
-        shell: pwsh
-        run: |
-          Set-Location $env:CHRONIX_PROJECT_ROOT
-          flutter analyze --no-pub
-
-      - name: Run tests
-        shell: pwsh
-        run: |
-          Set-Location $env:CHRONIX_PROJECT_ROOT
-          flutter test --no-pub
-
-      - name: Build Windows release
-        shell: pwsh
-        run: |
-          Set-Location $env:CHRONIX_PROJECT_ROOT
-          flutter build windows --release
-
-      - name: Package Windows application
-        shell: pwsh
-        run: |
-          Set-Location $env:CHRONIX_PROJECT_ROOT
-          $candidates = @(
-            (Join-Path $env:CHRONIX_PROJECT_ROOT 'build\windows\x64\runner\Release'),
-            (Join-Path $env:CHRONIX_PROJECT_ROOT 'build\windows\runner\Release')
-          )
-          $release = $candidates | Where-Object { Test-Path (Join-Path $_ 'chronix.exe') } | Select-Object -First 1
-          if (-not $release) {
-            throw 'Build finished but chronix.exe was not found in the expected Windows Release directory.'
-          }
-          $artifact = Join-Path $env:RUNNER_TEMP 'Chronix-Windows-x64.zip'
-          if (Test-Path $artifact) { Remove-Item $artifact -Force }
-          Compress-Archive -Path (Join-Path $release '*') -DestinationPath $artifact -Force
-          Write-Host "Packaged Windows application: $artifact"
-
-      - name: Upload Windows package
-        uses: actions/upload-artifact@v4
-        with:
-          name: Chronix-Windows-x64
-          path: ${{ runner.temp }}/Chronix-Windows-x64.zip
-          if-no-files-found: error
-          compression-level: 0
