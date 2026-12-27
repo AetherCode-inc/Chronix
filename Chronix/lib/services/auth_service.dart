@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
@@ -19,6 +20,10 @@ class AuthService {
 
   AuthService({http.Client? client}) : _client = client ?? http.Client();
 
+  static const String _mobileSteamIdKey = 'chronix.mobile.steam_id';
+  static const String _mobileTokenKey = 'chronix.mobile.openid_token';
+  static const FlutterSecureStorage _mobileStorage = FlutterSecureStorage();
+
   final http.Client _client;
 
   String? steamId;
@@ -32,6 +37,29 @@ class AuthService {
   }
 
   Future<void> restoreSession() async {
+    if (Platform.isAndroid) {
+      try {
+        final storedSteamId = await _mobileStorage.read(key: _mobileSteamIdKey);
+        final storedToken = await _mobileStorage.read(key: _mobileTokenKey);
+        if (storedSteamId != null &&
+            storedSteamId.isNotEmpty &&
+            storedToken != null &&
+            _isValidMobileToken(storedToken, storedSteamId)) {
+          steamId = storedSteamId;
+          token = storedToken;
+          authMethod = 'openid';
+          return;
+        }
+        await _clearMobileSession();
+      } catch (_) {
+        await _clearMobileSession();
+      }
+      steamId = null;
+      token = null;
+      authMethod = null;
+      return;
+    }
+
     if (!Platform.isWindows) {
       steamId = null;
       token = null;
@@ -79,8 +107,8 @@ class AuthService {
   /// Official Steam OpenID path. The browser handles Steam credentials; this
   /// app receives a verified SteamID and a Chronix API session token.
   Future<String> signIn(String apiBaseUrl) async {
-    if (!Platform.isWindows) {
-      throw Exception('Вход через Steam пока доступен только в Windows-версии Chronix.');
+    if (!Platform.isWindows && !Platform.isAndroid) {
+      throw Exception('Вход через Steam доступен в Windows и Android-версиях Chronix.');
     }
 
     final base = _normaliseBaseUrl(apiBaseUrl);
@@ -137,10 +165,15 @@ class AuthService {
           throw Exception('Сервер не вернул данные авторизации.');
         }
 
-        await _runSteamHelperWithInput('save-openid-session', {
-          'steamId': receivedSteamId,
-          'token': receivedToken,
-        });
+        if (Platform.isWindows) {
+          await _runSteamHelperWithInput('save-openid-session', {
+            'steamId': receivedSteamId,
+            'token': receivedToken,
+          });
+        } else if (Platform.isAndroid) {
+          await _mobileStorage.write(key: _mobileSteamIdKey, value: receivedSteamId);
+          await _mobileStorage.write(key: _mobileTokenKey, value: receivedToken);
+        }
 
         token = receivedToken;
         steamId = receivedSteamId;
@@ -287,6 +320,9 @@ class AuthService {
   }
 
   Future<void> signOut() async {
+    if (Platform.isAndroid) {
+      await _clearMobileSession();
+    }
     if (Platform.isWindows) {
       try {
         final helper = await _requireVerifiedSteamHelper();
@@ -301,6 +337,30 @@ class AuthService {
     token = null;
     steamId = null;
     authMethod = null;
+  }
+
+  Future<void> _clearMobileSession() async {
+    await _mobileStorage.delete(key: _mobileSteamIdKey);
+    await _mobileStorage.delete(key: _mobileTokenKey);
+  }
+
+  bool _isValidMobileToken(String value, String expectedSteamId) {
+    final parts = value.split('.');
+    if (parts.length != 3) return false;
+    try {
+      final payloadBytes = base64Url.decode(base64Url.normalize(parts[1]));
+      final payload = jsonDecode(utf8.decode(payloadBytes)) as Map<String, dynamic>;
+      final subject = payload['sub'];
+      final issuer = payload['iss'];
+      final expiry = payload['exp'];
+      if (subject != expectedSteamId || issuer != 'chronix-auth' || expiry is! num) {
+        return false;
+      }
+      final nowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      return expiry.toInt() > nowSeconds + 30;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Returns the helper only after verifying it against the build-pinned SHA-256.
