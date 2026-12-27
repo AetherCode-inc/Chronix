@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
@@ -22,9 +23,14 @@ class AuthService {
 
   static const String _mobileSteamIdKey = 'chronix.mobile.steam_id';
   static const String _mobileTokenKey = 'chronix.mobile.openid_token';
+  static const String _mobileCredentialUsernameKey = 'chronix.mobile.steam_username';
+  static const String _mobileCredentialTokenKey = 'chronix.mobile.steam_refresh_token';
   static const FlutterSecureStorage _mobileStorage = FlutterSecureStorage();
+  static const MethodChannel _androidSteamAuthChannel = MethodChannel('com.chronix/steam_auth');
+  static const EventChannel _androidSteamAuthEvents = EventChannel('com.chronix/steam_auth_events');
 
   final http.Client _client;
+  StreamSubscription<dynamic>? _androidSteamEventsSubscription;
 
   String? steamId;
   String? token;
@@ -33,12 +39,37 @@ class AuthService {
   bool get isAuthenticated => steamId != null && steamId!.isNotEmpty;
 
   void dispose() {
+    unawaited(_androidSteamEventsSubscription?.cancel());
     _client.close();
   }
 
   Future<void> restoreSession() async {
     if (Platform.isAndroid) {
+      // A remembered refresh token is a direct Steam session, not a Chronix
+      // backend token. Re-authenticate with it locally on the device.
       try {
+        final username = await _mobileStorage.read(key: _mobileCredentialUsernameKey);
+        final refreshToken = await _mobileStorage.read(key: _mobileCredentialTokenKey);
+        if (username != null && username.isNotEmpty &&
+            refreshToken != null && refreshToken.isNotEmpty) {
+          try {
+            final restoredSteamId = await _runAndroidSteamAuth(
+              method: 'startWithToken',
+              arguments: {'username': username, 'refreshToken': refreshToken},
+              rememberSession: true,
+              requestGuardCode: ({required codeType, required email, required previousCodeWasIncorrect}) async => null,
+              onStatus: (_) {},
+            );
+            steamId = restoredSteamId;
+            token = refreshToken;
+            authMethod = 'credentials';
+            await _mobileStorage.write(key: _mobileSteamIdKey, value: restoredSteamId);
+            return;
+          } catch (_) {
+            await _clearAndroidCredentialSession();
+          }
+        }
+
         final storedSteamId = await _mobileStorage.read(key: _mobileSteamIdKey);
         final storedToken = await _mobileStorage.read(key: _mobileTokenKey);
         if (storedSteamId != null &&
@@ -53,6 +84,7 @@ class AuthService {
         await _clearMobileSession();
       } catch (_) {
         await _clearMobileSession();
+        await _clearAndroidCredentialSession();
       }
       steamId = null;
       token = null;
@@ -200,8 +232,26 @@ class AuthService {
     }) requestGuardCode,
     required void Function(String message) onStatus,
   }) async {
+    if (Platform.isAndroid) {
+      final result = await _runAndroidSteamAuth(
+        method: 'startLogin',
+        arguments: {
+          'username': username.trim(),
+          'password': password,
+          'rememberSession': rememberSession,
+        },
+        rememberSession: rememberSession,
+        requestGuardCode: requestGuardCode,
+        onStatus: onStatus,
+      );
+      steamId = result;
+      token = rememberSession ? await _mobileStorage.read(key: _mobileCredentialTokenKey) : null;
+      authMethod = 'credentials';
+      return result;
+    }
+
     if (!Platform.isWindows) {
-      throw Exception('Вход по логину пока доступен только в Windows-версии Chronix.');
+      throw Exception('Вход по логину доступен только в Windows и Android-версиях Chronix.');
     }
 
     final helper = await _requireVerifiedSteamHelper();
@@ -321,7 +371,13 @@ class AuthService {
 
   Future<void> signOut() async {
     if (Platform.isAndroid) {
+      try {
+        await _androidSteamAuthChannel.invokeMethod<void>('stop');
+      } catch (_) {
+        // A missing native bridge must not prevent local sign-out.
+      }
       await _clearMobileSession();
+      await _clearAndroidCredentialSession();
     }
     if (Platform.isWindows) {
       try {
@@ -345,6 +401,156 @@ class AuthService {
       await _mobileStorage.delete(key: _mobileTokenKey);
     } catch (_) {
       // A stale local token is ignored even if the secure store cannot be cleared.
+    }
+  }
+
+  Future<void> _clearAndroidCredentialSession() async {
+    try {
+      await _mobileStorage.delete(key: _mobileCredentialUsernameKey);
+      await _mobileStorage.delete(key: _mobileCredentialTokenKey);
+    } catch (_) {
+      // In-memory state is still cleared if secure storage is unavailable.
+    }
+  }
+
+  Future<String> _runAndroidSteamAuth({
+    required String method,
+    required Map<String, Object?> arguments,
+    required bool rememberSession,
+    required Future<String?> Function({
+      required String codeType,
+      required String email,
+      required bool previousCodeWasIncorrect,
+    }) requestGuardCode,
+    required void Function(String message) onStatus,
+  }) async {
+    await _androidSteamEventsSubscription?.cancel();
+
+    final completer = Completer<String>();
+    var authenticated = false;
+    _androidSteamEventsSubscription = _androidSteamAuthEvents.receiveBroadcastStream().listen(
+      (rawEvent) async {
+        if (rawEvent is! String || completer.isCompleted && authenticated) return;
+        Map<String, dynamic> event;
+        try {
+          event = jsonDecode(rawEvent) as Map<String, dynamic>;
+        } catch (_) {
+          return;
+        }
+
+        final type = event['type'];
+        if (type == 'status' || type == 'mobile_confirmation_required') {
+          onStatus(event['message'] as String? ??
+              (type == 'mobile_confirmation_required'
+                  ? 'Подтверди вход в Steam Mobile…'
+                  : 'Связываемся со Steam…'));
+          return;
+        }
+
+        if (type == 'guard_code_required') {
+          try {
+            final code = await requestGuardCode(
+              codeType: event['codeType'] as String? ?? 'device',
+              email: event['email'] as String? ?? '',
+              previousCodeWasIncorrect: event['previousCodeWasIncorrect'] as bool? ?? false,
+            );
+            if (code == null || code.trim().isEmpty) {
+              await _androidSteamAuthChannel.invokeMethod<void>('stop');
+              if (!completer.isCompleted) {
+                completer.completeError(Exception('Ввод кода Steam Guard отменён.'));
+              }
+              return;
+            }
+            final submitError = await _androidSteamAuthChannel.invokeMethod<String>(
+              'submitGuardCode',
+              {'code': code.trim()},
+            );
+            if (submitError != null && submitError.isNotEmpty && !completer.isCompleted) {
+              completer.completeError(Exception(submitError));
+              await _androidSteamAuthChannel.invokeMethod<void>('stop');
+            }
+          } catch (error) {
+            if (!completer.isCompleted) completer.completeError(error);
+            try {
+              await _androidSteamAuthChannel.invokeMethod<void>('stop');
+            } catch (_) {}
+          }
+          return;
+        }
+
+        if (type == 'token') {
+          final refreshToken = event['refreshToken'] as String?;
+          final accountName = event['username'] as String?;
+          if (rememberSession && refreshToken != null && refreshToken.isNotEmpty &&
+              accountName != null && accountName.isNotEmpty) {
+            await _mobileStorage.write(key: _mobileCredentialUsernameKey, value: accountName);
+            await _mobileStorage.write(key: _mobileCredentialTokenKey, value: refreshToken);
+          }
+          return;
+        }
+
+        if (type == 'authenticated') {
+          final receivedSteamId = event['steamId'] as String?;
+          if (receivedSteamId == null || receivedSteamId.isEmpty) {
+            if (!completer.isCompleted) {
+              completer.completeError(Exception('Steam не вернул идентификатор аккаунта.'));
+            }
+            return;
+          }
+          authenticated = true;
+          steamId = receivedSteamId;
+          authMethod = 'credentials';
+          if (rememberSession) {
+            await _mobileStorage.write(key: _mobileSteamIdKey, value: receivedSteamId);
+            await _mobileStorage.delete(key: _mobileTokenKey);
+          } else {
+            token = null;
+            await _clearAndroidCredentialSession();
+            await _mobileStorage.delete(key: _mobileSteamIdKey);
+          }
+          if (!completer.isCompleted) completer.complete(receivedSteamId);
+          return;
+        }
+
+        if (type == 'error' && !completer.isCompleted) {
+          completer.completeError(Exception(
+            event['message'] as String? ?? 'Не удалось войти в Steam.',
+          ));
+          return;
+        }
+
+        if (type == 'disconnected' && !completer.isCompleted) {
+          completer.completeError(Exception(
+            event['message'] as String? ?? 'Соединение со Steam было прервано.',
+          ));
+        }
+      },
+      onError: (Object error) {
+        if (!completer.isCompleted) {
+          completer.completeError(Exception('Не удалось получить состояние авторизации Steam.'));
+        }
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          completer.completeError(Exception('Канал авторизации Steam завершился неожиданно.'));
+        }
+      },
+    );
+
+    try {
+      final startError = await _androidSteamAuthChannel.invokeMethod<String>(method, arguments);
+      if (startError != null && startError.isNotEmpty) {
+        throw Exception(startError);
+      }
+      return await completer.future.timeout(const Duration(minutes: 9));
+    } on TimeoutException {
+      try {
+        await _androidSteamAuthChannel.invokeMethod<void>('stop');
+      } catch (_) {}
+      throw Exception('Истекло время ожидания входа в Steam. Попробуйте ещё раз.');
+    } finally {
+      await _androidSteamEventsSubscription?.cancel();
+      _androidSteamEventsSubscription = null;
     }
   }
 
@@ -373,7 +579,14 @@ class AuthService {
   /// Farming by Steam presence requires the direct SteamKit2 refresh-token session.
   /// OpenID proves identity but does not provide a Steam CM access token.
   Future<bool> hasRememberedCredentialSession(String expectedSteamId) async {
-    if (!Platform.isWindows || expectedSteamId.isEmpty) return false;
+    if (expectedSteamId.isEmpty) return false;
+    if (Platform.isAndroid) {
+      final username = await _mobileStorage.read(key: _mobileCredentialUsernameKey);
+      final refreshToken = await _mobileStorage.read(key: _mobileCredentialTokenKey);
+      return username != null && username.isNotEmpty &&
+          refreshToken != null && refreshToken.isNotEmpty;
+    }
+    if (!Platform.isWindows) return false;
     final session = await _runSteamHelper('get-session');
     return session['status'] == 'success' && session['steamId'] == expectedSteamId;
   }
