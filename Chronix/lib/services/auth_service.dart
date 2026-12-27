@@ -340,8 +340,12 @@ class AuthService {
   }
 
   Future<void> _clearMobileSession() async {
-    await _mobileStorage.delete(key: _mobileSteamIdKey);
-    await _mobileStorage.delete(key: _mobileTokenKey);
+    try {
+      await _mobileStorage.delete(key: _mobileSteamIdKey);
+      await _mobileStorage.delete(key: _mobileTokenKey);
+    } catch (_) {
+      // A stale local token is ignored even if the secure store cannot be cleared.
+    }
   }
 
   bool _isValidMobileToken(String value, String expectedSteamId) {
