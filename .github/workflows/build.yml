@@ -492,7 +492,7 @@ jobs:
           test -d "$ANDROID_NDK_HOME"
 
           go get golang.org/x/mobile@latest
-          go mod download all
+          go mod tidy
           go test ./...
           go install golang.org/x/mobile/cmd/gomobile@latest
           export PATH="$(go env GOPATH)/bin:$PATH"
