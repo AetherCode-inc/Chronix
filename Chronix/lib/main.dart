@@ -141,7 +141,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   static const String _androidBackgroundPermissionKey = 'chronix.android.background_permission_requested';
   static const String _androidStopNotificationsKey = 'chronix.android.stop_notifications';
   bool _androidBackgroundPermissionRequested = false;
-  bool _androidStopNotifications = true;
+  bool _androidStopNotifications = false;
   String _language = 'ru';
   int _statsRunCount = 0;
   int _statsTotalSeconds = 0;
@@ -187,7 +187,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         _androidBackgroundPermissionRequested =
             preferences.getBool(_androidBackgroundPermissionKey) ?? false;
         _androidStopNotifications =
-            preferences.getBool(_androidStopNotificationsKey) ?? true;
+            preferences.getBool(_androidStopNotificationsKey) ?? false;
       }
 
       final savedLanguage = preferences.getString(_languageKey);
