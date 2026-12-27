@@ -101,6 +101,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   static const String _activeGamesKey = 'chronix.active_app_ids';
   static const String _statsRunsKey = 'chronix.stats.status_runs';
   static const String _statsTotalSecondsKey = 'chronix.stats.active_status_seconds';
+  static const String _cs2TestPresetAppliedKey = 'chronix.test_preset.cs2.1_3_12';
 
   final AuthService _auth = AuthService();
   late final SteamPresenceService _presence = SteamPresenceService(
@@ -184,6 +185,28 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         await preferences.remove('games');
       }
 
+      // Keep Counter-Strike 2 (AppID 730) available as the single default test game.
+      final cs2Index = _games.indexWhere((game) => game.appId == '730');
+      if (cs2Index < 0) {
+        _games = [
+          ..._games,
+          const GameEntry(appId: '730', customName: 'Counter-Strike 2'),
+        ];
+        await preferences.setString(
+          'games',
+          jsonEncode(_games.map((game) => game.toJson()).toList()),
+        );
+      } else if (_games[cs2Index].customName?.trim().isEmpty ?? true) {
+        _games[cs2Index] = const GameEntry(
+          appId: '730',
+          customName: 'Counter-Strike 2',
+        );
+        await preferences.setString(
+          'games',
+          jsonEncode(_games.map((game) => game.toJson()).toList()),
+        );
+      }
+
       // Multi-select migration from the previous single-selected-AppID key.
       final savedSelectedGames = preferences.getString(_selectedGamesKey);
       if (savedSelectedGames != null) {
@@ -199,6 +222,13 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         if (legacySelected != null) _selectedAppIds.add(legacySelected);
       }
       _selectedAppIds.removeWhere((id) => !_games.any((game) => game.appId == id));
+      // On this version's first launch, select CS2 only for the requested test.
+      if (!(preferences.getBool(_cs2TestPresetAppliedKey) ?? false)) {
+        _selectedAppIds
+          ..clear()
+          ..add('730');
+        await preferences.setBool(_cs2TestPresetAppliedKey, true);
+      }
       await preferences.remove(_legacySelectedGameKey);
       await _persistSelectedGames();
 
@@ -1385,7 +1415,6 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
   Widget _buildLibraryCard() {
     final hasActiveGames = _activeAppIds.isNotEmpty;
-    final selectedCount = _selectedAppIds.length;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(22),
@@ -1414,8 +1443,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             const SizedBox(height: 9),
             Text(
               _tr(
-                'Выбирай игры, чтобы отметить несколько. «Отправить статус» передаст выбранные AppID; если ничего не выбрано — всю библиотеку. «Очистить статус» отправит пустой список. Это не подтверждает начисление часов.',
-                'Select games to mark multiple entries. “Send status” submits selected AppIDs; with no selection it submits the whole library. “Clear status” sends an empty list. This does not confirm playtime credit.',
+                'Для текущего теста заранее выбран Counter-Strike 2 (AppID 730). «Начать» отправляет выбранный список AppID, а «Стоп» отправляет пустой список. Отправка статуса не подтверждает начисление часов.',
+                'Counter-Strike 2 (AppID 730) is preselected for the current test. “Start” submits the selected AppID list, while “Stop” submits an empty list. Sending a status does not confirm playtime credit.',
               ),
               style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 12, height: 1.5),
             ),
@@ -1468,8 +1497,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _tr('Выбрано: $selectedCount · Запрошено: ${_activeAppIds.length}',
-                          'Selected: $selectedCount · Requested: ${_activeAppIds.length}'),
+                      _tr('Игр в списке: ${_games.length}',
+                          'Games in list: ${_games.length}'),
                       style: TextStyle(color: hasActiveGames ? const Color(0xFF8FE0B6) : const Color(0xFFC9BAFF), fontWeight: FontWeight.w800, fontSize: 13),
                     ),
                     const SizedBox(height: 12),
@@ -1483,7 +1512,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                             icon: _busy || _emergencyStopInProgress
                                 ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
                                 : const Icon(Icons.play_arrow_rounded, size: 20),
-                            label: Text(_tr('Отправить статус', 'Send status'), style: const TextStyle(fontWeight: FontWeight.w800)),
+                            label: Text(_tr('Начать', 'Start'), style: const TextStyle(fontWeight: FontWeight.w800)),
                             style: FilledButton.styleFrom(
                               backgroundColor: const Color(0xFF7654D8),
                               foregroundColor: Colors.white,
@@ -1499,7 +1528,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                                 ? null
                                 : _stopAllGames,
                             icon: const Icon(Icons.stop_rounded, size: 18),
-                            label: Text(_tr('Очистить статус', 'Clear status'), style: const TextStyle(fontWeight: FontWeight.w800)),
+                            label: Text(_tr('Стоп', 'Stop'), style: const TextStyle(fontWeight: FontWeight.w800)),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: const Color(0xFFFF9AAA),
                               side: const BorderSide(color: Color(0xFF8A4054)),
@@ -1513,8 +1542,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                     const SizedBox(height: 8),
                     Text(
                       _tr(
-                        'Chronix передаёт выбранные AppID через SteamKit2 как запрос статуса активных игр. Ответ helper означает только отправку команды, а не подтверждение от Steam или начисление часов. Для этого режима требуется вход по логину с сохранённой сессией.',
-                        'Chronix submits selected AppIDs through SteamKit2 as an active-games status request. The helper response only confirms that it sent the command, not Steam acceptance or playtime credit. This mode requires username sign-in with a remembered session.',
+                        'Chronix отправляет выбранные AppID через SteamKit2 как статус активных игр. Ответ helper подтверждает только отправку команды, а не принятие статуса Steam или начисление часов. Для этого режима требуется вход по логину с сохранённой сессией.',
+                        'Chronix submits selected AppIDs through SteamKit2 as an active-games status. The helper response confirms only that the command was sent, not that Steam accepted the status or credited playtime. This mode requires username sign-in with a remembered session.',
                       ),
                       style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11, height: 1.45),
                     ),
