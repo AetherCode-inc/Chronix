@@ -267,7 +267,11 @@ jobs:
             echo "Android Gradle application file was not generated." >&2
             exit 1
           fi
-          sed -i 's/android:label="chronix"/android:label="Chronix"/' android/app/src/main/AndroidManifest.xml
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          sed -i 's/android:label="chronix"/android:label="Chronix"/' "$MANIFEST"
+          if ! grep -q 'android.permission.INTERNET' "$MANIFEST"; then
+            sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />' "$MANIFEST"
+          fi
 
       - name: Install dependencies
         shell: bash
