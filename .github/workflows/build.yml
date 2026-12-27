@@ -221,10 +221,100 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/Chronix-Windows-x64.zip
 
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CHRONIX_AUTH_BASE_URL: ${{ vars.CHRONIX_AUTH_BASE_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          cache: true
+
+      - name: Find Chronix project folder
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_ROOT="$(find "$GITHUB_WORKSPACE" -name pubspec.yaml -type f -print0 | while IFS= read -r -d '' manifest; do candidate="$(dirname "$manifest")"; if [[ -f "$candidate/lib/main.dart" ]]; then echo "$candidate"; break; fi; done)"
+          if [[ -z "$PROJECT_ROOT" ]]; then
+            echo "Cannot find Chronix source: pubspec.yaml and lib/main.dart must share a folder." >&2
+            exit 1
+          fi
+          echo "CHRONIX_PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
+          echo "Chronix project found: $PROJECT_ROOT"
+
+      - name: Generate Android runner files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CHRONIX_PROJECT_ROOT"
+          flutter create --project-name chronix --org com.chronix --platforms=android .
+          GRADLE_FILE="android/app/build.gradle.kts"
+          if [[ -f "$GRADLE_FILE" ]]; then
+            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/' "$GRADLE_FILE"
+          elif [[ -f "android/app/build.gradle" ]]; then
+            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/' android/app/build.gradle
+          else
+            echo "Android Gradle application file was not generated." >&2
+            exit 1
+          fi
+          sed -i 's/android:label="chronix"/android:label="Chronix"/' android/app/src/main/AndroidManifest.xml
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CHRONIX_PROJECT_ROOT"
+          flutter pub get
+
+      - name: Analyze and test Android app source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CHRONIX_PROJECT_ROOT"
+          flutter analyze --no-pub --no-fatal-infos
+          flutter test --no-pub
+
+      - name: Build Android release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CHRONIX_PROJECT_ROOT"
+          if [[ -n "$CHRONIX_AUTH_BASE_URL" && "$CHRONIX_AUTH_BASE_URL" != https://* ]]; then
+            echo "CHRONIX_AUTH_BASE_URL must be an HTTPS URL." >&2
+            exit 1
+          fi
+          flutter build apk --release --dart-define="CHRONIX_AUTH_BASE_URL=$CHRONIX_AUTH_BASE_URL"
+          APK="$CHRONIX_PROJECT_ROOT/build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK"
+          cp "$APK" "$RUNNER_TEMP/Chronix-Android-universal.apk"
+          cd "$RUNNER_TEMP"
+          sha256sum Chronix-Android-universal.apk > Chronix-Android-universal.apk.sha256
+          echo "Android APK SHA-256:"
+          cat Chronix-Android-universal.apk.sha256
+
+      - name: Upload Android APK and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Chronix-Android-APK
+          path: |
+            ${{ runner.temp }}/Chronix-Android-universal.apk
+            ${{ runner.temp }}/Chronix-Android-universal.apk.sha256
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Bump Chronix version to '))
-    needs: windows
+    needs: [windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -239,6 +329,12 @@ jobs:
         with:
           name: Chronix-Release-Files
           path: release
+
+      - name: Download Android APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Chronix-Android-APK
+          path: release-android
 
       - name: Determine release tag
         id: release_tag
@@ -268,10 +364,14 @@ jobs:
           set -euo pipefail
           ZIP="release/Chronix-Windows-x64.zip"
           CHECKSUM="release/Chronix-Windows-x64.zip.sha256"
+          APK="release-android/Chronix-Android-universal.apk"
+          APK_CHECKSUM="release-android/Chronix-Android-universal.apk.sha256"
           test -f "$ZIP"
           test -f "$CHECKSUM"
+          test -f "$APK"
+          test -f "$APK_CHECKSUM"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$ZIP" "$CHECKSUM" --clobber
+            gh release upload "$RELEASE_TAG" "$ZIP" "$CHECKSUM" "$APK" "$APK_CHECKSUM" --clobber
           else
-            gh release create "$RELEASE_TAG" "$ZIP" "$CHECKSUM" --title "Chronix $RELEASE_TAG" --generate-notes --target "$GITHUB_SHA"
+            gh release create "$RELEASE_TAG" "$ZIP" "$CHECKSUM" "$APK" "$APK_CHECKSUM" --title "Chronix $RELEASE_TAG" --generate-notes --target "$GITHUB_SHA"
           fi
