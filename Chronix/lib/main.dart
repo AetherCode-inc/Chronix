@@ -5,13 +5,28 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:window_manager/legacy.dart';
 
 import 'models/game_entry.dart';
 import 'services/auth_service.dart';
 import 'services/steam_presence_service.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await windowManager.ensureInitialized();
+
+  const windowOptions = WindowOptions(
+    size: Size(1000, 820),
+    minimumSize: Size(820, 650),
+    center: true,
+    title: 'Chronix',
+  );
+  windowManager.waitUntilReadyToShow(windowOptions, () async {
+    await windowManager.center();
+    await windowManager.show();
+    await windowManager.focus();
+  });
+
   runApp(const ChronixApp());
 }
 
@@ -84,11 +99,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   static const String _selectedGamesKey = 'chronix.selected_app_ids';
   static const String _legacySelectedGameKey = 'chronix.selected_app_id';
   static const String _activeGamesKey = 'chronix.active_app_ids';
+  static const String _statsRunsKey = 'chronix.stats.status_runs';
+  static const String _statsTotalSecondsKey = 'chronix.stats.active_status_seconds';
 
   final AuthService _auth = AuthService();
   late final SteamPresenceService _presence = SteamPresenceService(
     helperProvider: _auth.verifiedSteamHelper,
     onDisconnected: (message) {
+      unawaited(_finishStatsSession());
       _activeAppIds.clear();
       unawaited(_persistActiveGames());
       _setMessage(message, isError: true);
@@ -109,6 +127,12 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   bool _rememberSteamSession = false;
   bool _showSteamPassword = false;
   String _language = 'ru';
+  int _statsRunCount = 0;
+  int _statsTotalSeconds = 0;
+  DateTime? _statsSessionStartedAt;
+  int _statsSessionPersistedSeconds = 0;
+  Timer? _statsTimer;
+  bool _statsCheckpointInFlight = false;
 
   bool get _isEnglish => _language == 'en';
 
@@ -125,6 +149,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     _appIdController.dispose();
     _steamUsernameController.dispose();
     _steamPasswordController.dispose();
+    _statsTimer?.cancel();
+    unawaited(_finishStatsSession());
     unawaited(_presence.close());
     _auth.dispose();
     super.dispose();
@@ -134,6 +160,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     try {
       final preferences = await SharedPreferences.getInstance();
       await preferences.remove('apiBaseUrl');
+
+      _statsRunCount = (preferences.getInt(_statsRunsKey) ?? 0).clamp(0, 2147483647).toInt();
+      _statsTotalSeconds = (preferences.getInt(_statsTotalSecondsKey) ?? 0).clamp(0, 2147483647).toInt();
 
       final savedLanguage = preferences.getString(_languageKey);
       if (savedLanguage == 'ru' || savedLanguage == 'en') {
@@ -205,6 +234,164 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     final preferences = await SharedPreferences.getInstance();
     final ids = _selectedAppIds.toList()..sort();
     await preferences.setString(_selectedGamesKey, jsonEncode(ids));
+  }
+
+  Future<void> _saveStatsCounters() async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setInt(_statsRunsKey, _statsRunCount);
+    await preferences.setInt(_statsTotalSecondsKey, _statsTotalSeconds);
+  }
+
+  void _beginStatsSession() {
+    if (_statsSessionStartedAt != null) return;
+
+    _statsSessionStartedAt = DateTime.now();
+    _statsSessionPersistedSeconds = 0;
+    _statsRunCount += 1;
+    unawaited(_saveStatsCounters());
+
+    _statsTimer?.cancel();
+    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {});
+      final startedAt = _statsSessionStartedAt;
+      if (startedAt == null) return;
+      final elapsed = DateTime.now().difference(startedAt).inSeconds;
+      if (elapsed - _statsSessionPersistedSeconds >= 10) {
+        unawaited(_checkpointStats());
+      }
+    });
+  }
+
+  Future<void> _checkpointStats() async {
+    final startedAt = _statsSessionStartedAt;
+    if (startedAt == null || _statsCheckpointInFlight) return;
+
+    final elapsed = DateTime.now().difference(startedAt).inSeconds;
+    final delta = elapsed - _statsSessionPersistedSeconds;
+    if (delta <= 0) return;
+
+    _statsCheckpointInFlight = true;
+    try {
+      final nextTotal = _statsTotalSeconds + delta;
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setInt(_statsRunsKey, _statsRunCount);
+      await preferences.setInt(_statsTotalSecondsKey, nextTotal);
+      _statsTotalSeconds = nextTotal;
+      _statsSessionPersistedSeconds = elapsed;
+    } catch (_) {
+      // Keep the uncommitted interval; the next checkpoint will retry it.
+    } finally {
+      _statsCheckpointInFlight = false;
+    }
+  }
+
+  Future<void> _finishStatsSession() async {
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    await _checkpointStats();
+    _statsSessionStartedAt = null;
+    _statsSessionPersistedSeconds = 0;
+    if (mounted) setState(() {});
+  }
+
+  int get _currentStatsSeconds {
+    final startedAt = _statsSessionStartedAt;
+    if (startedAt == null) return _statsTotalSeconds;
+    final liveSeconds = DateTime.now().difference(startedAt).inSeconds;
+    final unpersisted = (liveSeconds - _statsSessionPersistedSeconds).clamp(0, 2147483647).toInt();
+    return _statsTotalSeconds + unpersisted;
+  }
+
+  String _formatStatsHours(int seconds) => (seconds / 3600).toStringAsFixed(2);
+
+  Future<void> _showStatistics() async {
+    await _checkpointStats();
+    if (!mounted) return;
+
+    final trackedSeconds = _currentStatsSeconds;
+    final hours = _formatStatsHours(trackedSeconds);
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF171B2A),
+        title: Text(_tr('Статистика Chronix', 'Chronix statistics')),
+        content: SizedBox(
+          width: 390,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _statisticsValue(
+                _tr('Запусков активного статуса', 'Active-status sessions'),
+                '$_statsRunCount',
+              ),
+              const SizedBox(height: 12),
+              _statisticsValue(
+                _tr('Время активного статуса Chronix', 'Chronix active-status time'),
+                '$hours ${_tr('ч', 'h')}',
+              ),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0C1120),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF3B3452)),
+                ),
+                child: Text(
+                  _tr(
+                    'Важно: это время, в течение которого Chronix поддерживал подключение и отправленный статус. Steam не предоставляет Chronix подтверждение начисления игрового времени, поэтому это значение нельзя считать часами, подтверждёнными Steam.',
+                    'Important: this is the time Chronix maintained the connection and submitted status. Steam does not provide Chronix with confirmation that playtime was credited, so this value is not Steam-confirmed playtime.',
+                  ),
+                  style: const TextStyle(
+                    color: Color(0xFFB7BFD0),
+                    fontSize: 11,
+                    height: 1.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(_tr('Закрыть', 'Close')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statisticsValue(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C1120),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF252D42)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 12),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Text(
+            value,
+            style: const TextStyle(
+              color: Color(0xFFD8CCFF),
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _setLanguage(String language) async {
@@ -467,6 +654,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     setState(() => _busy = true);
     try {
       await _presence.close();
+      await _finishStatsSession();
       _activeAppIds.clear();
       await _persistActiveGames();
       await _auth.signOut();
@@ -541,6 +729,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   Future<void> _startAllGames() async {
     if (_busy || _games.isEmpty) return;
 
+    final wasAlreadyActive = _activeAppIds.isNotEmpty;
     final availableIds = _games.map((game) => game.appId).toSet();
     final targets = _selectedAppIds.isEmpty
         ? availableIds
@@ -575,6 +764,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       _activeAppIds
         ..clear()
         ..addAll(combined);
+      if (!wasAlreadyActive) _beginStatsSession();
       await _persistActiveGames();
       _setMessage(
         _tr('Список из ${combined.length} AppID отправлен в Steam. Подтверждение учёта времени Steam не предоставил.',
@@ -611,6 +801,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       // Starting the helper if needed and sending an empty list clears any
       // previously reported AppIDs without looking for installed game files.
       await _presence.setGames(const <String>[]);
+      await _finishStatsSession();
       _activeAppIds.clear();
       await _persistActiveGames();
       _setMessage(
@@ -1110,6 +1301,12 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             Row(
               children: [
                 Expanded(child: _sectionTitle(Icons.library_music_outlined, _tr('Мои игры', 'My games'))),
+                TextButton.icon(
+                  onPressed: _showStatistics,
+                  icon: const Icon(Icons.query_stats_rounded, size: 17),
+                  label: Text(_tr('Статистика', 'Statistics')),
+                  style: TextButton.styleFrom(foregroundColor: const Color(0xFFD1C4FF)),
+                ),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
