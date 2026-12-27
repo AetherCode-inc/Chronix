@@ -137,6 +137,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
   bool get _isEnglish => _language == 'en';
 
+  // Emergency stop is relevant only for the credential-based SteamKit2 session.
+  bool get _canShowEmergencyStop => _steamId != null && _auth.authMethod == 'credentials';
+
   String _tr(String russian, String english) => _isEnglish ? english : russian;
 
   @override
@@ -768,8 +771,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       if (!wasAlreadyActive) _beginStatsSession();
       await _persistActiveGames();
       _setMessage(
-        _tr('Список из ${combined.length} AppID отправлен в Steam. Подтверждение учёта времени Steam не предоставил.',
-            'The list of ${combined.length} AppID(s) was sent to Steam. Steam has not confirmed playtime recording.'),
+        _tr('Команда отправки статуса для ${combined.length} AppID передана помощнику SteamKit2. Steam не подтвердил принятие статуса или начисление времени.',
+            'The status request for ${combined.length} AppID(s) was passed to the SteamKit2 helper. Steam has not confirmed acceptance or playtime credit.'),
         isError: false,
       );
     } catch (error) {
@@ -1108,8 +1111,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
           const SizedBox(height: 17),
           Text(
             _tr(
-              'При входе по логину пароль обрабатывается локальным компонентом Chronix и отправляется напрямую Steam в зашифрованном виде. При входе через Steam авторизация проходит на официальном сайте. Chronix не отправляет ваши пароль и Steam-сессию на сервер разработчика. В фоновом режиме Chronix передаёт Steam выбранные AppID как список активных игр. Игровые файлы не запускаются и не устанавливаются. Этот механизм использует неофициальный протокол SteamKit2; Steam может изменить или отклонить такой статус, а учёт времени не гарантируется. Исходный код открыт на GitHub, приложение бесплатно.',
-              'For username sign-in, the password is handled by a local Chronix component and sent directly to Steam in encrypted form. For Steam sign-in, authentication takes place on the official Steam website. Chronix does not send your password or Steam session to the developer server. In background mode, Chronix sends the selected AppIDs to Steam as the active-games list. Game files are not launched or installed. This uses the unofficial SteamKit2 protocol; Steam may change or reject this status, and playtime recording is not guaranteed. The source code is open on GitHub and the app is free.',
+              'При входе по логину пароль обрабатывается локальным компонентом Chronix и отправляется Steam в зашифрованном виде. При входе через Steam авторизация проходит на официальном сайте. Chronix не отправляет пароль на сервер разработчика. В фоновом режиме Chronix передаёт AppID как статус активных игр; это не подтверждает начисление времени. Такой способ не является официальной функцией Steam. Соглашение Steam запрещает автоматизацию для подделки игрового времени. Игровые файлы Chronix не запускает.',
+              'For username sign-in, the password is handled by a local Chronix component and sent to Steam in encrypted form. Browser sign-in takes place on the official Steam website. Chronix does not send the password to the developer server. In background mode, Chronix submits AppIDs as an active-games status; this does not confirm playtime credit. This is not an official Steam feature. The Steam Subscriber Agreement prohibits automation used to fake playtime. Chronix does not launch game files.',
             ),
             style: const TextStyle(color: Color(0xFFADB5C7), height: 1.55, fontSize: 13),
           ),
@@ -1129,36 +1132,40 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _emergencyStopInProgress ? null : _emergencyStop,
-                  icon: _emergencyStopInProgress
-                      ? const SizedBox(
-                          width: 17,
-                          height: 17,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.power_settings_new_rounded, size: 18),
-                  label: Text(_tr('Экстренный стоп', 'Emergency stop')),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFFF9AAA),
-                    side: const BorderSide(color: Color(0xFF9A4054)),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              if (_canShowEmergencyStop) ...[
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _emergencyStopInProgress ? null : _emergencyStop,
+                    icon: _emergencyStopInProgress
+                        ? const SizedBox(
+                            width: 17,
+                            height: 17,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.power_settings_new_rounded, size: 18),
+                    label: Text(_tr('Экстренный стоп', 'Emergency stop')),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFFF9AAA),
+                      side: const BorderSide(color: Color(0xFF9A4054)),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            _tr(
-              'Экстренный стоп попробует отправить пустой список и завершит фоновый процесс Chronix, если обычная остановка зависла.',
-              'Emergency stop attempts to send an empty list and terminates the Chronix background process if regular stop hangs.',
+          if (_canShowEmergencyStop) ...[
+            const SizedBox(height: 8),
+            Text(
+              _tr(
+                'Экстренный стоп попробует отправить пустой список и завершит фоновый процесс Chronix, если обычная остановка зависла.',
+                'Emergency stop attempts to send an empty list and terminates the Chronix background process if regular stop hangs.',
+              ),
+              style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11, height: 1.45),
             ),
-            style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11, height: 1.45),
-          ),
+          ],
         ],
       ),
     );
@@ -1407,8 +1414,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             const SizedBox(height: 9),
             Text(
               _tr(
-                'Нажимай на игры, чтобы выбрать сразу несколько. «Запустить все» применится к выбранным; если ничего не выбрано — ко всей библиотеке. «Остановить все» очистит весь активный список.',
-                'Click games to select multiple entries. “Start all” applies to selected games; when none are selected, it applies to the whole library. “Stop all” clears the entire active list.',
+                'Выбирай игры, чтобы отметить несколько. «Отправить статус» передаст выбранные AppID; если ничего не выбрано — всю библиотеку. «Очистить статус» отправит пустой список. Это не подтверждает начисление часов.',
+                'Select games to mark multiple entries. “Send status” submits selected AppIDs; with no selection it submits the whole library. “Clear status” sends an empty list. This does not confirm playtime credit.',
               ),
               style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 12, height: 1.5),
             ),
@@ -1461,8 +1468,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _tr('Выбрано: $selectedCount · Отправлено: ${_activeAppIds.length}',
-                          'Selected: $selectedCount · Sent: ${_activeAppIds.length}'),
+                      _tr('Выбрано: $selectedCount · Запрошено: ${_activeAppIds.length}',
+                          'Selected: $selectedCount · Requested: ${_activeAppIds.length}'),
                       style: TextStyle(color: hasActiveGames ? const Color(0xFF8FE0B6) : const Color(0xFFC9BAFF), fontWeight: FontWeight.w800, fontSize: 13),
                     ),
                     const SizedBox(height: 12),
@@ -1476,7 +1483,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                             icon: _busy || _emergencyStopInProgress
                                 ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
                                 : const Icon(Icons.play_arrow_rounded, size: 20),
-                            label: Text(_tr('Запустить все', 'Start all'), style: const TextStyle(fontWeight: FontWeight.w800)),
+                            label: Text(_tr('Отправить статус', 'Send status'), style: const TextStyle(fontWeight: FontWeight.w800)),
                             style: FilledButton.styleFrom(
                               backgroundColor: const Color(0xFF7654D8),
                               foregroundColor: Colors.white,
@@ -1492,7 +1499,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                                 ? null
                                 : _stopAllGames,
                             icon: const Icon(Icons.stop_rounded, size: 18),
-                            label: Text(_tr('Остановить все', 'Stop all'), style: const TextStyle(fontWeight: FontWeight.w800)),
+                            label: Text(_tr('Очистить статус', 'Clear status'), style: const TextStyle(fontWeight: FontWeight.w800)),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: const Color(0xFFFF9AAA),
                               side: const BorderSide(color: Color(0xFF8A4054)),
@@ -1506,8 +1513,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                     const SizedBox(height: 8),
                     Text(
                       _tr(
-                        'Chronix отправляет выбранные AppID в Steam как статус активных игр. Игровые файлы не запускаются и не устанавливаются. Это неофициальный протокол; Steam не подтверждает начисление часов. Для фонового режима нужен вход по логину с сохранённой сессией.',
-                        'Chronix sends selected AppIDs to Steam as an active-games status. No game files are launched or installed. This is an unofficial protocol; Steam does not confirm that playtime is recorded. Background mode requires username sign-in with a remembered session.',
+                        'Chronix передаёт выбранные AppID через SteamKit2 как запрос статуса активных игр. Ответ helper означает только отправку команды, а не подтверждение от Steam или начисление часов. Для этого режима требуется вход по логину с сохранённой сессией.',
+                        'Chronix submits selected AppIDs through SteamKit2 as an active-games status request. The helper response only confirms that it sent the command, not Steam acceptance or playtime credit. This mode requires username sign-in with a remembered session.',
                       ),
                       style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11, height: 1.45),
                     ),
@@ -1574,7 +1581,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                     Text(game.displayName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
                     const SizedBox(height: 4),
                     Text(
-                      'Steam AppID ${game.appId} · ${active ? _tr('Отправлена в Steam', 'Sent to Steam') : selected ? _tr('Выбрана', 'Selected') : _tr('Нажми, чтобы выбрать', 'Click to select')}',
+                      'Steam AppID ${game.appId} · ${active ? _tr('Запрос статуса отправлен', 'Status request sent') : selected ? _tr('Выбрана', 'Selected') : _tr('Нажми, чтобы выбрать', 'Click to select')}',
                       style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11),
                     ),
                   ],
