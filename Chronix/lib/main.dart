@@ -92,6 +92,7 @@ class ChronixHomePage extends StatefulWidget {
 }
 
 class _ChronixHomePageState extends State<ChronixHomePage> {
+  static const MethodChannel _androidBackgroundChannel = MethodChannel('com.chronix/background');
   static const String _authBaseUrl = String.fromEnvironment(
     'CHRONIX_AUTH_BASE_URL',
     defaultValue: '',
@@ -113,7 +114,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       _presenceReady = false;
       _presenceConnecting = false;
       _presenceError = message;
-      unawaited(_finishStatsSession());
+      unawaited(_finishStatsSession(notify: true));
       _activeAppIds.clear();
       unawaited(_persistActiveGames());
       _setMessage(message, isError: true);
@@ -367,6 +368,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
   void _beginStatsSession() {
     if (_statsSessionStartedAt != null) return;
+    if (Platform.isAndroid && _androidBackgroundPermissionRequested) {
+      unawaited(_startAndroidForegroundService());
+    }
 
     _statsSessionStartedAt = DateTime.now();
     _statsSessionPersistedSeconds = 0;
@@ -409,10 +413,31 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     }
   }
 
-  Future<void> _finishStatsSession() async {
+  Future<void> _startAndroidForegroundService() async {
+    if (!Platform.isAndroid || !_androidBackgroundPermissionRequested) return;
+    try {
+      await _androidBackgroundChannel.invokeMethod<void>('start', {
+        'title': 'Chronix работает в фоне',
+        'text': 'Поддерживается активное соединение Chronix',
+      });
+    } on PlatformException catch (error) {
+      _setMessage(_tr('Не удалось запустить фоновый режим: ${error.message}', 'Could not start background mode: ${error.message}'), isError: true);
+    }
+  }
+
+  Future<void> _finishStatsSession({bool notify = false}) async {
     _statsTimer?.cancel();
     _statsTimer = null;
     await _checkpointStats();
+    if (Platform.isAndroid) {
+      try {
+        await _androidBackgroundChannel.invokeMethod<void>('stop', {
+          'notify': notify && _androidStopNotifications,
+        });
+      } catch (_) {
+        // Do not block local session cleanup on notification failures.
+      }
+    }
     _statsSessionStartedAt = null;
     _statsSessionPersistedSeconds = 0;
     if (mounted) setState(() {});
@@ -956,7 +981,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       // Starting the helper if needed and sending an empty list clears any
       // previously reported AppIDs without looking for installed game files.
       await _presence.setGames(const <String>[]);
-      await _finishStatsSession();
+      await _finishStatsSession(notify: true);
       _activeAppIds.clear();
       await _persistActiveGames();
       _setMessage(
@@ -989,7 +1014,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       _presenceReady = false;
       _presenceConnecting = false;
       _presenceError = null;
-      await _finishStatsSession();
+      await _finishStatsSession(notify: true);
       _activeAppIds.clear();
       await _persistActiveGames();
 
@@ -1451,8 +1476,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   title: Text(_tr('Разрешить работу в фоне', 'Allow background operation')),
                   subtitle: Text(
                     _tr(
-                      'Запрашивает исключение Chronix из оптимизации батареи. Это не запускает фоновый сервис само по себе.',
-                      'Requests exemption from battery optimization. This alone does not start a background service.',
+                      'Разрешает Chronix работать в фоне без агрессивного ограничения батареи. Во время активности запускается постоянный сервис Android.',
+                      'Allows Chronix to run without aggressive battery restrictions. Android starts a foreground service while activity is running.',
                     ),
                     style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.4),
                   ),
@@ -1478,8 +1503,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   title: Text(_tr('Уведомлять при остановке', 'Notify when activity stops')),
                   subtitle: Text(
                     _tr(
-                      'Настройка сохраняется на Android. Уведомления заработают после появления фонового отслеживания активности в мобильной версии.',
-                      'Saved on Android. Notifications will work once background activity monitoring is implemented in the mobile app.',
+                      'Показывает системное уведомление, когда активная сессия Chronix завершается или соединение обрывается.',
+                      'Shows a system notification when the Chronix session ends or the connection is lost.',
                     ),
                     style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.4),
                   ),
