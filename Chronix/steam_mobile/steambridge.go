@@ -250,6 +250,12 @@ func (b *SteamBridge) run(
 					"message": fmt.Sprintf("Steam отклонил вход (%v). Проверь логин, пароль и подтверждение Steam Guard.", value.Result),
 				})
 				return
+			case *steam.SteamFailureEvent:
+				b.emit(map[string]any{
+					"type": "error",
+					"message": fmt.Sprintf("Steam временно не может принять вход (%v). Повтори попытку позже.", value.Result),
+				})
+				return
 			case steam.FatalErrorEvent:
 				b.emit(map[string]any{
 					"type": "error",
