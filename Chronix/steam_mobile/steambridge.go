@@ -1,0 +1,424 @@
+// Package steambridge provides a small Java-bindable Steam authentication bridge.
+package steambridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/paralin/go-steam"
+	"github.com/paralin/go-steam/protocol/protobuf/unified"
+)
+
+// SteamBridge keeps Steam authentication on the Android device. Passwords are
+// encrypted with Steam's RSA key by go-steam and are sent directly to Steam.
+type SteamBridge struct {
+	mu          sync.Mutex
+	client      *steam.Client
+	cancel      context.CancelFunc
+	events      chan string
+	guardReplies chan string
+	active      bool
+	loggedIn    bool
+}
+
+// NewSteamBridge creates a bridge for one active Android Steam session.
+func NewSteamBridge() *SteamBridge {
+	return &SteamBridge{
+		events: make(chan string, 128),
+	}
+}
+
+// StartLogin starts Steam credential authentication asynchronously.
+// It returns an empty string on success or an immediate validation error.
+func (b *SteamBridge) StartLogin(username, password string, rememberSession bool) string {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return "Введите логин Steam."
+	}
+	if strings.TrimSpace(password) == "" {
+		return "Введите пароль Steam."
+	}
+	if len(username) > 256 || len(password) > 512 {
+		return "Логин или пароль слишком длинный."
+	}
+	return b.start(username, password, "", rememberSession)
+}
+
+// StartWithToken restores an existing Steam refresh-token session.
+func (b *SteamBridge) StartWithToken(username, refreshToken string) string {
+	username = strings.TrimSpace(username)
+	if username == "" || refreshToken == "" {
+		return "Сохранённая сессия Steam неполная."
+	}
+	if len(username) > 256 || len(refreshToken) > 8192 {
+		return "Сохранённая сессия Steam имеет недопустимый размер."
+	}
+	return b.start(username, "", refreshToken, true)
+}
+
+func (b *SteamBridge) start(username, password, refreshToken string, rememberSession bool) string {
+	b.mu.Lock()
+	if b.active {
+		b.mu.Unlock()
+		return "Авторизация Steam уже выполняется."
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	client := steam.NewClient()
+	client.ConnectionTimeout = 45 * time.Second
+	b.client = client
+	b.cancel = cancel
+	b.guardReplies = make(chan string, 1)
+	b.active = true
+	b.loggedIn = false
+	b.drainEventsLocked()
+	b.mu.Unlock()
+
+	go b.run(ctx, client, username, password, refreshToken, rememberSession)
+	return ""
+}
+
+func (b *SteamBridge) run(
+	ctx context.Context,
+	client *steam.Client,
+	username, password, refreshToken string,
+	rememberSession bool,
+) {
+	defer func() {
+		client.Disconnect()
+		b.mu.Lock()
+		if b.client == client {
+			b.client = nil
+			b.cancel = nil
+			b.guardReplies = nil
+			b.active = false
+			b.loggedIn = false
+		}
+		b.mu.Unlock()
+	}()
+
+	if refreshToken == "" {
+		b.emit(map[string]any{
+			"type": "status",
+			"message": "Получаем защищённую сессию Steam…",
+		})
+		authCtx, authCancel := context.WithTimeout(ctx, 8*time.Minute)
+		details := &steam.LogOnDetails{
+			Username:               username,
+			Password:               password,
+			DeviceFriendlyName:     "Chronix Android",
+			ShouldRememberPassword: rememberSession,
+		}
+		details.ConfirmSteamGuard = func(
+			guardCtx context.Context,
+			confirmations []steam.SteamGuardConfirmation,
+		) (string, unified.EAuthSessionGuardType, error) {
+			// Prefer a push approval in Steam Mobile when Steam offers it.
+			for _, confirmation := range confirmations {
+				switch confirmation.Type {
+				case unified.EAuthSessionGuardType_k_EAuthSessionGuardType_DeviceConfirmation,
+					unified.EAuthSessionGuardType_k_EAuthSessionGuardType_EmailConfirmation:
+					b.emit(map[string]any{
+						"type": "mobile_confirmation_required",
+						"message": "Открой Steam Mobile и подтверди запрос входа. Не закрывай Chronix.",
+					})
+					return "", confirmation.Type, nil
+				}
+			}
+
+			for _, confirmation := range confirmations {
+				switch confirmation.Type {
+				case unified.EAuthSessionGuardType_k_EAuthSessionGuardType_EmailCode:
+					b.emit(map[string]any{
+						"type": "guard_code_required",
+						"codeType": "email",
+						"email": confirmation.Message,
+						"message": "Введи код Steam Guard из письма.",
+					})
+					code, err := b.waitForGuardCode(guardCtx)
+					return code, confirmation.Type, err
+				case unified.EAuthSessionGuardType_k_EAuthSessionGuardType_DeviceCode:
+					b.emit(map[string]any{
+						"type": "guard_code_required",
+						"codeType": "device",
+						"message": "Введи код из приложения Steam Mobile.",
+					})
+					code, err := b.waitForGuardCode(guardCtx)
+					return code, confirmation.Type, err
+				}
+			}
+			return "", unified.EAuthSessionGuardType_k_EAuthSessionGuardType_None,
+				errors.New("Steam предложил неподдерживаемый способ подтверждения Steam Guard.")
+		}
+
+		token, err := client.Auth.Authenticate(authCtx, details)
+		// Drop references to the plaintext password as soon as the exchange ends.
+		details.Password = ""
+		password = ""
+		authCancel()
+		if err != nil {
+			b.emit(map[string]any{
+				"type": "error",
+				"message": friendlyAuthError(err),
+			})
+			return
+		}
+		refreshToken = token
+		if rememberSession {
+			b.emit(map[string]any{
+				"type": "token",
+				"username": username,
+				"refreshToken": refreshToken,
+			})
+		}
+	} else {
+		b.emit(map[string]any{
+			"type": "status",
+			"message": "Восстанавливаем защищённую сессию Steam…",
+		})
+	}
+
+	if ctx.Err() != nil {
+		return
+	}
+
+	b.emit(map[string]any{
+		"type": "status",
+		"message": "Подключаемся к Steam…",
+	})
+	if _, err := client.ConnectContext(ctx); err != nil {
+		b.emit(map[string]any{
+			"type": "error",
+			"message": "Не удалось подключиться к Steam. Проверь интернет-соединение и повтори попытку.",
+		})
+		return
+	}
+
+	if err := client.Auth.LogOn(ctx, &steam.LogOnDetails{
+		Username:               username,
+		AccessToken:            refreshToken,
+		ShouldRememberPassword: rememberSession,
+	}); err != nil {
+		b.emit(map[string]any{
+			"type": "error",
+			"message": "Steam не принял авторизацию: " + safeError(err),
+		})
+		return
+	}
+
+	loginTimer := time.NewTimer(75 * time.Second)
+	defer loginTimer.Stop()
+	loggedIn := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-loginTimer.C:
+			if !loggedIn {
+				b.emit(map[string]any{
+					"type": "error",
+					"message": "Steam не подтвердил вход за отведённое время. Повтори попытку.",
+				})
+			}
+			return
+		case event := <-client.Events():
+			switch value := event.(type) {
+			case *steam.LoggedOnEvent:
+				if !loggedIn {
+					loggedIn = true
+					b.mu.Lock()
+					if b.client == client {
+						b.loggedIn = true
+					}
+					b.mu.Unlock()
+					steamID := value.ClientSteamId.ToUint64()
+					if steamID == 0 {
+						steamID = client.SteamId().ToUint64()
+					}
+					b.emit(map[string]any{
+						"type": "authenticated",
+						"steamId": fmt.Sprintf("%d", steamID),
+					})
+				}
+			case *steam.LogOnFailedEvent:
+				b.emit(map[string]any{
+					"type": "error",
+					"message": fmt.Sprintf("Steam отклонил вход (%v). Проверь логин, пароль и подтверждение Steam Guard.", value.Result),
+				})
+				return
+			case steam.FatalErrorEvent:
+				b.emit(map[string]any{
+					"type": "error",
+					"message": "Соединение со Steam завершилось: " + safeError(value),
+				})
+				return
+			case *steam.DisconnectedEvent:
+				if loggedIn {
+					b.emit(map[string]any{
+						"type": "disconnected",
+						"message": "Соединение со Steam было прервано.",
+					})
+				}
+				return
+			case *steam.LoggedOffEvent:
+				b.emit(map[string]any{
+					"type": "disconnected",
+					"message": fmt.Sprintf("Steam завершил сессию (%v).", value.Result),
+				})
+				return
+			}
+		}
+	}
+}
+
+func (b *SteamBridge) waitForGuardCode(ctx context.Context) (string, error) {
+	b.mu.Lock()
+	replies := b.guardReplies
+	b.mu.Unlock()
+	if replies == nil {
+		return "", errors.New("Steam Guard confirmation is no longer active.")
+	}
+	select {
+	case code := <-replies:
+		if strings.TrimSpace(code) == "" {
+			return "", errors.New("Steam Guard code is empty.")
+		}
+		return strings.TrimSpace(code), nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// SubmitGuardCode sends a Steam Guard code to the active authentication session.
+func (b *SteamBridge) SubmitGuardCode(code string) string {
+	code = strings.TrimSpace(code)
+	if code == "" || len(code) > 32 {
+		return "Код Steam Guard некорректен."
+	}
+	b.mu.Lock()
+	replies := b.guardReplies
+	active := b.active
+	b.mu.Unlock()
+	if !active || replies == nil {
+		return "Сейчас Chronix не ожидает код Steam Guard."
+	}
+	select {
+	case replies <- code:
+		return ""
+	default:
+		return "Chronix уже получил код Steam Guard."
+	}
+}
+
+// PollEvent waits for a bridge event and returns it as JSON. Empty means timeout.
+func (b *SteamBridge) PollEvent(timeoutMillis int64) string {
+	if timeoutMillis < 0 {
+		timeoutMillis = 0
+	}
+	if timeoutMillis > 5000 {
+		timeoutMillis = 5000
+	}
+	if timeoutMillis == 0 {
+		select {
+		case event := <-b.events:
+			return event
+		default:
+			return ""
+		}
+	}
+	timer := time.NewTimer(time.Duration(timeoutMillis) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case event := <-b.events:
+		return event
+	case <-timer.C:
+		return ""
+	}
+}
+
+// IsLoggedIn reports whether Steam accepted the CM login and the connection is active.
+func (b *SteamBridge) IsLoggedIn() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.loggedIn
+}
+
+// Stop cancels authentication or disconnects the active Steam session.
+func (b *SteamBridge) Stop() {
+	b.mu.Lock()
+	cancel := b.cancel
+	client := b.client
+	b.active = false
+	b.loggedIn = false
+	b.guardReplies = nil
+	b.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if client != nil {
+		client.Disconnect()
+	}
+}
+
+func (b *SteamBridge) emit(event map[string]any) {
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	select {
+	case b.events <- string(encoded):
+	default:
+		// A full event queue must not block Steam's authentication callbacks.
+	}
+}
+
+func (b *SteamBridge) drainEventsLocked() {
+	for {
+		select {
+		case <-b.events:
+		default:
+			return
+		}
+	}
+}
+
+func safeError(err error) string {
+	if err == nil {
+		return "неизвестная ошибка"
+	}
+	message := strings.TrimSpace(err.Error())
+	if message == "" {
+		return "неизвестная ошибка"
+	}
+	if len(message) > 240 {
+		message = message[:240]
+	}
+	return message
+}
+
+func friendlyAuthError(err error) string {
+	var authErr *steam.AuthSessionError
+	if errors.As(err, &authErr) {
+		switch authErr.State {
+		case steam.AuthSessionStateDenied:
+			return "Steam отклонил логин или пароль. Проверь данные аккаунта."
+		case steam.AuthSessionStateEmailCode:
+			return "Steam ожидает код подтверждения из электронной почты."
+		case steam.AuthSessionStateDeviceCode:
+			return "Steam ожидает код Steam Guard из мобильного приложения."
+		case steam.AuthSessionStateManualConfirmation:
+			return "Steam ожидает подтверждение входа в приложении Steam Mobile. Повтори попытку и подтверди запрос."
+		case steam.AuthSessionStateTimeout:
+			return "Время подтверждения Steam Guard истекло. Повтори попытку."
+		case steam.AuthSessionStateCanceled:
+			return "Вход в Steam был отменён."
+		case steam.AuthSessionStateAgreement:
+			return "Steam требует принять дополнительное соглашение. Заверши действие в Steam и повтори вход."
+		}
+	}
+	return "Не удалось выполнить авторизацию Steam: " + safeError(err)
+}
