@@ -725,10 +725,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         _steamId = steamId;
         _presenceReady = false;
         _presenceError = null;
-        preparePresenceAfterSignIn = _rememberSteamSession;
-        _message = _rememberSteamSession
-            ? _tr('Вход выполнен. Подготавливаю фоновое соединение со Steam…', 'Signed in. Preparing the background Steam connection…')
-            : _tr('Вход выполнен. Сессия не сохранена: включи запоминание, чтобы запускать фоновый режим.', 'Signed in. Session not saved: enable remembering to use background mode.');
+        preparePresenceAfterSignIn = _rememberSteamSession && !Platform.isAndroid;
+        _message = Platform.isAndroid
+            ? (_rememberSteamSession
+                ? _tr('Вход выполнен. Защищённая сессия Steam сохранена на устройстве.', 'Signed in. The protected Steam session was saved on this device.')
+                : _tr('Вход выполнен. Сессия не сохранена — при следующем запуске потребуется войти снова.', 'Signed in. The session was not saved; sign in again next time.'))
+            : (_rememberSteamSession
+                ? _tr('Вход выполнен. Подготавливаю фоновое соединение со Steam…', 'Signed in. Preparing the background Steam connection…')
+                : _tr('Вход выполнен. Сессия не сохранена: включи запоминание, чтобы запускать фоновый режим.', 'Signed in. Session not saved: enable remembering to use background mode.'));
         _messageIsError = false;
       });
     } catch (error) {
@@ -1530,36 +1534,108 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             const SizedBox(height: 8),
             Text(
               _tr(
-                'Chronix откроет официальный сайт Steam в браузере. Вводи пароль только на странице Steam — приложение его не запрашивает.',
-                'Chronix opens the official Steam website in your browser. Enter your password only on Steam; this app never asks for it.',
+                'Введи логин и пароль Steam прямо в Chronix. Пароль шифруется на устройстве ключом Steam и отправляется напрямую в Steam — сервер Chronix его не получает.',
+                'Enter your Steam username and password in Chronix. The password is encrypted on this device with Steam’s public key and sent directly to Steam — Chronix servers never receive it.',
               ),
               style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 12, height: 1.5),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _steamUsernameController,
+              enabled: !_busy,
+              textInputAction: TextInputAction.next,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: _tr('Логин Steam', 'Steam username'),
+                prefixIcon: const Icon(Icons.person_outline_rounded),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _steamPasswordController,
+              enabled: !_busy,
+              obscureText: !_showSteamPassword,
+              enableSuggestions: false,
+              autocorrect: false,
+              enableIMEPersonalizedLearning: false,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _busy ? null : _signInByLogin(),
+              decoration: InputDecoration(
+                labelText: _tr('Пароль Steam', 'Steam password'),
+                prefixIcon: const Icon(Icons.lock_outline_rounded),
+                suffixIcon: IconButton(
+                  tooltip: _showSteamPassword
+                      ? _tr('Скрыть пароль', 'Hide password')
+                      : _tr('Показать пароль', 'Show password'),
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _showSteamPassword = !_showSteamPassword),
+                  icon: Icon(
+                    _showSteamPassword
+                        ? Icons.visibility_off_rounded
+                        : Icons.visibility_rounded,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Checkbox(
+                  value: _rememberSteamSession,
+                  onChanged: _busy ? null : (value) => setState(() => _rememberSteamSession = value ?? false),
+                  activeColor: ChronixApp.accent,
+                ),
+                Expanded(
+                  child: Text(
+                    _tr('Запомнить сессию на этом устройстве', 'Remember this session on this device'),
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFC5CCDA)),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: (_busy || !authConfigured) ? null : _signIn,
+                onPressed: _busy ? null : _signInByLogin,
                 icon: _busy
                     ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.open_in_browser_rounded, size: 19),
-                label: Text(_tr('Войти через Steam', 'Sign in through Steam')),
+                    : const Icon(Icons.login_rounded, size: 19),
+                label: Text(_tr('Войти по логину и паролю', 'Sign in with username and password')),
                 style: FilledButton.styleFrom(
                   backgroundColor: ChronixApp.accent,
                   foregroundColor: Colors.white,
+                  disabledBackgroundColor: const Color(0xFF343047),
+                  disabledForegroundColor: const Color(0xFF9A94AE),
                   padding: const EdgeInsets.symmetric(vertical: 15),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
                 ),
               ),
             ),
-            if (!authConfigured) ...[
-              const SizedBox(height: 9),
-              Text(
-                _tr(
-                  'Авторизация пока не настроена: в GitHub Actions нужно задать CHRONIX_AUTH_BASE_URL.',
-                  'Sign-in is not configured yet: CHRONIX_AUTH_BASE_URL must be set in GitHub Actions.',
+            const SizedBox(height: 8),
+            Text(
+              _tr(
+                'Подтверждение Steam Guard придёт в Steam Mobile или кодом на почту. Chronix покажет окно для кода, если он потребуется.',
+                'Steam Guard will ask for approval in Steam Mobile or send a code by email. Chronix will show a code prompt when needed.',
+              ),
+              style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11, height: 1.45),
+            ),
+            if (authConfigured) ...[
+              const Divider(height: 24, color: Color(0xFF30384D)),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : _signIn,
+                  icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                  label: Text(_tr('Другой способ: сайт Steam', 'Alternative: Steam website')),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFE0D7FF),
+                    side: const BorderSide(color: Color(0xFF66528F)),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
                 ),
-                style: const TextStyle(color: Color(0xFFE0CDA1), fontSize: 11, height: 1.45),
               ),
             ],
           ],
