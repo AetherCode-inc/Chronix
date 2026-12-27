@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,20 +14,20 @@ import 'services/steam_presence_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await windowManager.ensureInitialized();
-
-  const windowOptions = WindowOptions(
-    size: Size(1000, 820),
-    minimumSize: Size(820, 650),
-    center: true,
-    title: 'Chronix',
-  );
-  windowManager.waitUntilReadyToShow(windowOptions, () async {
-    await windowManager.center();
-    await windowManager.show();
-    await windowManager.focus();
-  });
-
+  if (Platform.isWindows) {
+    await windowManager.ensureInitialized();
+    const windowOptions = WindowOptions(
+      size: Size(1000, 820),
+      minimumSize: Size(820, 650),
+      center: true,
+      title: 'Chronix',
+    );
+    windowManager.waitUntilReadyToShow(windowOptions, () async {
+      await windowManager.center();
+      await windowManager.show();
+      await windowManager.focus();
+    });
+  }
   runApp(const ChronixApp());
 }
 
@@ -1117,6 +1118,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     if (_loading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
+    if (Platform.isAndroid) return _buildAndroidHomePage();
 
     return Scaffold(
       appBar: AppBar(
@@ -1214,6 +1216,362 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidHomePage() {
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 16,
+        title: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset('assets/chronix_icon.png', width: 32, height: 32),
+            ),
+            const SizedBox(width: 10),
+            const Text('Chronix', style: TextStyle(fontWeight: FontWeight.w800)),
+          ],
+        ),
+        actions: [
+          PopupMenuButton<String>(
+            tooltip: _tr('Язык', 'Language'),
+            onSelected: _setLanguage,
+            itemBuilder: (context) => const [
+              PopupMenuItem(value: 'ru', child: Text('Русский')),
+              PopupMenuItem(value: 'en', child: Text('English')),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Center(
+                child: Row(
+                  children: [
+                    const Icon(Icons.language_rounded, size: 18),
+                    const SizedBox(width: 5),
+                    Text(_language.toUpperCase(), style: const TextStyle(fontWeight: FontWeight.w800)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_steamId != null)
+            IconButton(
+              tooltip: _tr('Выйти из Steam', 'Sign out of Steam'),
+              onPressed: _busy ? null : _signOut,
+              icon: const Icon(Icons.logout_rounded),
+            ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+              children: [
+                _buildAndroidHero(),
+                if (_message != null) ...[
+                  const SizedBox(height: 12),
+                  _buildMessage(),
+                ],
+                const SizedBox(height: 14),
+                if (_steamId == null)
+                  _buildAndroidLoginCard()
+                else ...[
+                  _buildAndroidAccountCard(),
+                  const SizedBox(height: 12),
+                  _buildAndroidLibraryCard(),
+                ],
+                const SizedBox(height: 18),
+                Center(
+                  child: Text(
+                    'CHRONIX • ANDROID',
+                    style: const TextStyle(
+                      color: Color(0xFF68728A),
+                      fontSize: 10,
+                      letterSpacing: 1.7,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidHero() {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: const LinearGradient(
+          colors: [Color(0xFF2D2450), Color(0xFF191B31), Color(0xFF111827)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        border: Border.all(color: const Color(0xFF4A3B75)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'CHRONIX FOR ANDROID',
+            style: TextStyle(
+              color: Color(0xFFD1C4FF),
+              fontSize: 10,
+              letterSpacing: 1.4,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 11),
+          Text(
+            _tr(
+              'Мобильная версия Chronix: вход через официальный Steam, управление библиотекой AppID и выбор до 32 игр.',
+              'Chronix mobile: official Steam sign-in, AppID library management, and selection of up to 32 games.',
+            ),
+            style: const TextStyle(color: Color(0xFFADB5C7), height: 1.5, fontSize: 13),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            _tr(
+              'Android-версия не отправляет фиктивный статус «играет» и не имитирует игровую активность.',
+              'The Android version does not submit a fake “playing” status or simulate gameplay activity.',
+            ),
+            style: const TextStyle(color: Color(0xFFE0CDA1), height: 1.45, fontSize: 11),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _openDonationPage,
+              icon: const Icon(Icons.volunteer_activism_rounded, size: 18),
+              label: Text(_tr('Поддержать разработчика', 'Support the developer')),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFFE0D7FF),
+                side: const BorderSide(color: Color(0xFF66528F)),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAndroidLoginCard() {
+    final authConfigured = _authBaseUrl.trim().isNotEmpty;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _sectionTitle(Icons.lock_outline_rounded, _tr('Вход в Steam', 'Sign in to Steam')),
+            const SizedBox(height: 8),
+            Text(
+              _tr(
+                'Chronix откроет официальный сайт Steam в браузере. Вводи пароль только на странице Steam — приложение его не запрашивает.',
+                'Chronix opens the official Steam website in your browser. Enter your password only on Steam; this app never asks for it.',
+              ),
+              style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 12, height: 1.5),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: (_busy || !authConfigured) ? null : _signIn,
+                icon: _busy
+                    ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.open_in_browser_rounded, size: 19),
+                label: Text(_tr('Войти через Steam', 'Sign in through Steam')),
+                style: FilledButton.styleFrom(
+                  backgroundColor: ChronixApp.accent,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+                ),
+              ),
+            ),
+            if (!authConfigured) ...[
+              const SizedBox(height: 9),
+              Text(
+                _tr(
+                  'Авторизация пока не настроена: в GitHub Actions нужно задать CHRONIX_AUTH_BASE_URL.',
+                  'Sign-in is not configured yet: CHRONIX_AUTH_BASE_URL must be set in GitHub Actions.',
+                ),
+                style: const TextStyle(color: Color(0xFFE0CDA1), fontSize: 11, height: 1.45),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidAccountCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: const Color(0xFF75D6A5).withValues(alpha: .12),
+                borderRadius: BorderRadius.circular(13),
+              ),
+              child: const Icon(Icons.verified_user_outlined, color: Color(0xFF75D6A5)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_tr('Steam ID подтверждён', 'Steam ID verified'),
+                      style: const TextStyle(fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 4),
+                  Text('SteamID64: $_steamId',
+                      style: const TextStyle(color: Color(0xFF9EA8BD), fontSize: 11)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidLibraryCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(17),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _sectionTitle(Icons.library_music_outlined, _tr('Моя библиотека', 'My library')),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 14,
+              runSpacing: 6,
+              children: [
+                Text(
+                  _tr('Игр в списке: ${_games.length}', 'Games in list: ${_games.length}'),
+                  style: const TextStyle(color: Color(0xFFC9BAFF), fontWeight: FontWeight.w800, fontSize: 12),
+                ),
+                Text(
+                  _tr('Игр выбрано: ${_selectedAppIds.length} / $_maxConcurrentGames',
+                      'Games selected: ${_selectedAppIds.length} / $_maxConcurrentGames'),
+                  style: const TextStyle(color: Color(0xFFAFA1E8), fontWeight: FontWeight.w700, fontSize: 12),
+                ),
+              ],
+            ),
+            const SizedBox(height: 9),
+            Text(
+              _tr(
+                'Добавляй игры по Steam AppID и отмечай нужные. Выбор сохраняется на устройстве; одновременно можно отметить не более 32.',
+                'Add games by Steam AppID and select the ones you need. Your list is saved on this device; no more than 32 can be selected at once.',
+              ),
+              style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.45),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _appIdController,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
+                    onSubmitted: (_) => _addGame(),
+                    decoration: InputDecoration(
+                      hintText: _tr('Steam AppID', 'Steam AppID'),
+                      prefixIcon: const Icon(Icons.tag_rounded),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _busy ? null : _addGame,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: ChronixApp.accent,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: Text(_tr('Добавить', 'Add')),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (_games.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 18),
+                child: Center(
+                  child: Text(_tr('Список пока пуст.', 'The list is empty.'),
+                      style: const TextStyle(color: Color(0xFF929CB2))),
+                ),
+              )
+            else
+              for (final game in _games) ...[
+                _androidGameRow(game),
+                const SizedBox(height: 7),
+              ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _androidGameRow(GameEntry game) {
+    final selected = _selectedAppIds.contains(game.appId);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+      decoration: BoxDecoration(
+        color: selected ? const Color(0xFF211C39) : const Color(0xFF0C1120),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: selected ? const Color(0xFF8064D8) : const Color(0xFF252D42)),
+      ),
+      child: Row(
+        children: [
+          Checkbox(
+            value: selected,
+            onChanged: _busy ? null : (_) => _selectGame(game.appId),
+            activeColor: ChronixApp.accent,
+            visualDensity: VisualDensity.compact,
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(game.displayName,
+                    maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                const SizedBox(height: 3),
+                Text('AppID ${game.appId}',
+                    style: const TextStyle(color: Color(0xFF929CB2), fontSize: 10)),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: _tr('Изменить название', 'Edit name'),
+            visualDensity: VisualDensity.compact,
+            onPressed: _busy ? null : () => _editGameName(game),
+            icon: const Icon(Icons.edit_outlined, color: Color(0xFFB9A5FF), size: 18),
+          ),
+          IconButton(
+            tooltip: _tr('Удалить игру', 'Remove game'),
+            visualDensity: VisualDensity.compact,
+            onPressed: _busy ? null : () => _removeGame(game.appId),
+            icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFF929CB2), size: 18),
+          ),
+        ],
       ),
     );
   }
