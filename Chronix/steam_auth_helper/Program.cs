@@ -428,12 +428,16 @@ internal static class Program
         var callbacks = new CallbackManager(client);
         var steamUser = client.GetHandler<SteamUser>()
             ?? throw new InvalidOperationException("Steam user handler is unavailable.");
+        var steamFriends = client.GetHandler<SteamFriends>()
+            ?? throw new InvalidOperationException("Steam friends handler is unavailable.");
         using var callbackStop = new CancellationTokenSource();
         var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var loggedOn = new TaskCompletionSource<SteamUser.LoggedOnCallback>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var accountInfoReceived = new TaskCompletionSource<SteamUser.AccountInfoCallback>(TaskCreationOptions.RunContinuationsAsynchronously);
         var closing = false;
 
         callbacks.Subscribe<SteamClient.ConnectedCallback>(_ => connected.TrySetResult(true));
+        callbacks.Subscribe<SteamUser.AccountInfoCallback>(callback => accountInfoReceived.TrySetResult(callback));
         callbacks.Subscribe<SteamClient.DisconnectedCallback>(_ =>
         {
             if (!connected.Task.IsCompleted)
@@ -490,7 +494,18 @@ internal static class Program
                 return 1;
             }
 
-            Emit(new { status = "ready", steamId = saved.SteamId });
+            // Idle Daddy does this after Steam initializes the local account:
+            // explicitly publish Online presence before submitting any game status.
+            // Steam's Game Details privacy setting can still hide in-game activity.
+            await accountInfoReceived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            steamFriends.SetPersonaState(EPersonaState.Online);
+
+            Emit(new
+            {
+                status = "ready",
+                steamId = saved.SteamId,
+                personaState = "online",
+            });
 
             while (true)
             {
