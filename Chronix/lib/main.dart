@@ -102,6 +102,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   static const String _statsRunsKey = 'chronix.stats.status_runs';
   static const String _statsTotalSecondsKey = 'chronix.stats.active_status_seconds';
   static const String _cs2TestPresetAppliedKey = 'chronix.test_preset.cs2.1_3_12';
+  static const int _maxConcurrentGames = 32;
 
   final AuthService _auth = AuthService();
   late final SteamPresenceService _presence = SteamPresenceService(
@@ -228,6 +229,12 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         if (legacySelected != null) _selectedAppIds.add(legacySelected);
       }
       _selectedAppIds.removeWhere((id) => !_games.any((game) => game.appId == id));
+      if (_selectedAppIds.length > _maxConcurrentGames) {
+        final cappedSelection = _selectedAppIds.toList()..sort();
+        _selectedAppIds
+          ..clear()
+          ..addAll(cappedSelection.take(_maxConcurrentGames));
+      }
       // On this version's first launch, select CS2 only for the requested test.
       if (!(preferences.getBool(_cs2TestPresetAppliedKey) ?? false)) {
         _selectedAppIds
@@ -787,6 +794,22 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     }
   }
 
+  void _showGameSelectionLimitNotice() {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(_tr(
+            'Ограничение 32 игры одновременно',
+            'Limit: 32 games at once',
+          )),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+  }
+
   Future<void> _addGame() async {
     final appId = _appIdController.text.trim();
     if (!RegExp(r'^\d{1,12}$').hasMatch(appId)) {
@@ -804,15 +827,19 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       return;
     }
 
+    final canSelectImmediately = _selectedAppIds.length < _maxConcurrentGames;
     setState(() {
       _games = [..._games, GameEntry(appId: appId)];
-      _selectedAppIds.add(appId);
+      if (canSelectImmediately) _selectedAppIds.add(appId);
       _appIdController.clear();
-      _message = _tr('Игра $appId добавлена и выбрана.', 'Game $appId was added and selected.');
-      _messageIsError = false;
+      _message = canSelectImmediately
+          ? _tr('Игра $appId добавлена и выбрана.', 'Game $appId was added and selected.')
+          : _tr('Игра $appId добавлена, но не выбрана.', 'Game $appId was added but not selected.');
+      _messageIsError = !canSelectImmediately;
     });
     await _saveGames();
     await _persistSelectedGames();
+    if (!canSelectImmediately) _showGameSelectionLimitNotice();
   }
 
   Future<void> _removeGame(String appId) async {
@@ -829,8 +856,13 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
   Future<void> _selectGame(String appId) async {
     if (_busy) return;
+    final isSelected = _selectedAppIds.contains(appId);
+    if (!isSelected && _selectedAppIds.length >= _maxConcurrentGames) {
+      _showGameSelectionLimitNotice();
+      return;
+    }
     setState(() {
-      if (_selectedAppIds.contains(appId)) {
+      if (isSelected) {
         _selectedAppIds.remove(appId);
       } else {
         _selectedAppIds.add(appId);
@@ -850,6 +882,10 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     if (targets.isEmpty) {
       _setMessage(_tr('Выбери хотя бы одну игру или очисти выбор, чтобы запустить всю библиотеку.',
           'Select at least one game, or clear the selection to start the whole library.'), isError: true);
+      return;
+    }
+    if (targets.length > _maxConcurrentGames) {
+      _showGameSelectionLimitNotice();
       return;
     }
 
@@ -1603,10 +1639,23 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      _tr('Игр в списке: ${_games.length}',
-                          'Games in list: ${_games.length}'),
-                      style: TextStyle(color: hasActiveGames ? const Color(0xFF8FE0B6) : const Color(0xFFC9BAFF), fontWeight: FontWeight.w800, fontSize: 13),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _tr('Игр в списке: ${_games.length}',
+                                'Games in list: ${_games.length}'),
+                            style: TextStyle(color: hasActiveGames ? const Color(0xFF8FE0B6) : const Color(0xFFC9BAFF), fontWeight: FontWeight.w800, fontSize: 13),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Text(
+                          _tr('Игр выбрано: ${_selectedAppIds.length} / $_maxConcurrentGames',
+                              'Games selected: ${_selectedAppIds.length} / $_maxConcurrentGames'),
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(color: Color(0xFFAFA1E8), fontWeight: FontWeight.w700, fontSize: 12),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 12),
                     Row(
