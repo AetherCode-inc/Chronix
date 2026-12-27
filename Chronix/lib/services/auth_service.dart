@@ -203,6 +203,7 @@ class AuthService {
             'token': receivedToken,
           });
         } else if (Platform.isAndroid) {
+          await _clearAndroidCredentialSession();
           await _mobileStorage.write(key: _mobileSteamIdKey, value: receivedSteamId);
           await _mobileStorage.write(key: _mobileTokenKey, value: receivedToken);
         }
