@@ -277,7 +277,7 @@ jobs:
           tree = ET.parse(path)
           root = tree.getroot()
           android = '{http://schemas.android.com/apk/res/android}'
-          required = ('INTERNET', 'POST_NOTIFICATIONS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS')
+          required = ('INTERNET', 'POST_NOTIFICATIONS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC')
           existing = {node.get(android + 'name') for node in root.findall('uses-permission')}
           for permission in required:
               name = 'android.permission.' + permission
@@ -285,8 +285,123 @@ jobs:
                   node = ET.Element('uses-permission')
                   node.set(android + 'name', name)
                   root.insert(0, node)
+          app = root.find('application')
+          if app is None:
+              raise SystemExit('Android manifest has no application element')
+          service_name = 'com.chronix.chronix.ChronixBackgroundService'
+          if not any(node.get(android + 'name') == service_name for node in app.findall('service')):
+              service = ET.SubElement(app, 'service')
+              service.set(android + 'name', service_name)
+              service.set(android + 'exported', 'false')
+              service.set(android + 'foregroundServiceType', 'dataSync')
           tree.write(path, encoding='utf-8', xml_declaration=True)
           ET.parse(path)
+          from pathlib import Path
+          package_dir = Path('android/app/src/main/kotlin/com/chronix/chronix')
+          package_dir.mkdir(parents=True, exist_ok=True)
+          (package_dir / 'MainActivity.kt').write_text(r'''package com.chronix.chronix
+          
+          import android.content.Intent
+          import android.os.Build
+          import androidx.core.content.ContextCompat
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          
+          class MainActivity : FlutterActivity() {
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.chronix/background")
+                      .setMethodCallHandler { call, result ->
+                          when (call.method) {
+                              "start" -> {
+                                  val intent = Intent(this, ChronixBackgroundService::class.java)
+                                      .putExtra("title", call.argument<String>("title") ?: "Chronix")
+                                      .putExtra("text", call.argument<String>("text") ?: "Running in background")
+                                  try {
+                                      ContextCompat.startForegroundService(this, intent)
+                                      result.success(true)
+                                  } catch (error: Exception) {
+                                      result.error("BACKGROUND_START_FAILED", error.message, null)
+                                  }
+                              }
+                              "stop" -> {
+                                  val notify = call.argument<Boolean>("notify") ?: false
+                                  if (notify) ChronixBackgroundService.showStopped(this)
+                                  stopService(Intent(this, ChronixBackgroundService::class.java))
+                                  result.success(true)
+                              }
+                              else -> result.notImplemented()
+                          }
+                      }
+              }
+          }
+          ''', encoding='utf-8')
+          (package_dir / 'ChronixBackgroundService.kt').write_text(r'''package com.chronix.chronix
+          
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import android.os.IBinder
+          
+          class ChronixBackgroundService : Service() {
+              companion object {
+                  private const val CHANNEL_ID = "chronix_background"
+                  private const val RUNNING_ID = 7301
+                  private const val STOPPED_ID = 7302
+          
+                  private fun ensureChannel(context: Context) {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          val manager = context.getSystemService(NotificationManager::class.java)
+                          manager.createNotificationChannel(
+                              NotificationChannel(CHANNEL_ID, "Chronix background", NotificationManager.IMPORTANCE_LOW)
+                          )
+                      }
+                  }
+          
+                  fun showStopped(context: Context) {
+                      ensureChannel(context)
+                      val manager = context.getSystemService(NotificationManager::class.java)
+                      val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                          Notification.Builder(context, CHANNEL_ID) else Notification.Builder(context)
+                      builder.setSmallIcon(context.applicationInfo.icon)
+                          .setContentTitle("Chronix: активность остановлена")
+                          .setContentText("Соединение или активная сессия Chronix завершилась.")
+                          .setAutoCancel(true)
+                      manager.notify(STOPPED_ID, builder.build())
+                  }
+              }
+          
+              override fun onCreate() {
+                  super.onCreate()
+                  ensureChannel(this)
+              }
+          
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                  val pendingIntent = launchIntent?.let {
+                      PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_UPDATE_CURRENT or
+                          if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+                  }
+                  val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                      Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
+                  builder.setSmallIcon(applicationInfo.icon)
+                      .setContentTitle(intent?.getStringExtra("title") ?: "Chronix работает в фоне")
+                      .setContentText(intent?.getStringExtra("text") ?: "Поддерживается активное соединение Chronix")
+                      .setOngoing(true)
+                  if (pendingIntent != null) builder.setContentIntent(pendingIntent)
+                  startForeground(RUNNING_ID, builder.build())
+                  return START_STICKY
+              }
+          
+              override fun onBind(intent: Intent?): IBinder? = null
+          }
+          ''', encoding='utf-8')
           PY
 
       - name: Install dependencies
