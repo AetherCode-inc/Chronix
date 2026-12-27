@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
@@ -136,6 +137,10 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   String? _presenceError;
   bool _rememberSteamSession = false;
   bool _showSteamPassword = false;
+  static const String _androidBackgroundPermissionKey = 'chronix.android.background_permission_requested';
+  static const String _androidStopNotificationsKey = 'chronix.android.stop_notifications';
+  bool _androidBackgroundPermissionRequested = false;
+  bool _androidStopNotifications = true;
   String _language = 'ru';
   int _statsRunCount = 0;
   int _statsTotalSeconds = 0;
@@ -176,6 +181,13 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
       _statsRunCount = (preferences.getInt(_statsRunsKey) ?? 0).clamp(0, 2147483647).toInt();
       _statsTotalSeconds = (preferences.getInt(_statsTotalSecondsKey) ?? 0).clamp(0, 2147483647).toInt();
+
+      if (Platform.isAndroid) {
+        _androidBackgroundPermissionRequested =
+            preferences.getBool(_androidBackgroundPermissionKey) ?? false;
+        _androidStopNotifications =
+            preferences.getBool(_androidStopNotificationsKey) ?? true;
+      }
 
       final savedLanguage = preferences.getString(_languageKey);
       if (savedLanguage == 'ru' || savedLanguage == 'en') {
@@ -1235,6 +1247,12 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
           ],
         ),
         actions: [
+          if (Platform.isAndroid)
+            IconButton(
+              tooltip: _tr('Настройки', 'Settings'),
+              onPressed: _showAndroidSettings,
+              icon: const Icon(Icons.settings_outlined),
+            ),
           PopupMenuButton<String>(
             tooltip: _tr('Язык', 'Language'),
             onSelected: _setLanguage,
@@ -1271,18 +1289,24 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
               children: [
-                _buildAndroidHero(),
-                if (_message != null) ...[
+                if (_steamId == null) ...[
                   const SizedBox(height: 12),
-                  _buildMessage(),
-                ],
-                const SizedBox(height: 14),
-                if (_steamId == null)
-                  _buildAndroidLoginCard()
-                else
+                  _buildAndroidLoginCard(),
+                  if (_message != null) ...[
+                    const SizedBox(height: 12),
+                    _buildMessage(),
+                  ],
+                ] else ...[
+                  _buildAndroidHero(),
+                  if (_message != null) ...[
+                    const SizedBox(height: 12),
+                    _buildMessage(),
+                  ],
+                  const SizedBox(height: 14),
                   _buildAndroidAccountCard(),
-                const SizedBox(height: 12),
-                _buildAndroidLibraryCard(),
+                  const SizedBox(height: 12),
+                  _buildAndroidLibraryCard(),
+                ],
                 const SizedBox(height: 18),
                 Center(
                   child: Text(
@@ -1359,6 +1383,112 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _showAndroidSettings() async {
+    if (!Platform.isAndroid) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF171B2A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              20, 18, 20, 24 + MediaQuery.of(context).viewInsets.bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.settings_rounded, color: ChronixApp.accent),
+                    const SizedBox(width: 10),
+                    Text(
+                      _tr('Настройки Android', 'Android settings'),
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      onPressed: () => Navigator.pop(sheetContext),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const Divider(color: Color(0xFF30384D)),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: _androidBackgroundPermissionRequested,
+                  onChanged: (value) async {
+                    if (value) {
+                      final status = await Permission.ignoreBatteryOptimizations.request();
+                      if (status.isGranted) {
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setBool(_androidBackgroundPermissionKey, true);
+                        if (!mounted) return;
+                        setState(() => _androidBackgroundPermissionRequested = true);
+                        setSheetState(() {});
+                      } else {
+                        await openAppSettings();
+                        if (!mounted) return;
+                        final current = await Permission.ignoreBatteryOptimizations.status;
+                        final granted = current.isGranted;
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setBool(_androidBackgroundPermissionKey, granted);
+                        setState(() => _androidBackgroundPermissionRequested = granted);
+                        setSheetState(() {});
+                      }
+                    } else {
+                      await openAppSettings();
+                    }
+                  },
+                  title: Text(_tr('Разрешить работу в фоне', 'Allow background operation')),
+                  subtitle: Text(
+                    _tr(
+                      'Запрашивает исключение Chronix из оптимизации батареи. Это не запускает фоновый сервис само по себе.',
+                      'Requests exemption from battery optimization. This alone does not start a background service.',
+                    ),
+                    style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.4),
+                  ),
+                  activeColor: ChronixApp.accent,
+                ),
+                const Divider(color: Color(0xFF30384D)),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: _androidStopNotifications,
+                  onChanged: (value) async {
+                    if (value) {
+                      final status = await Permission.notification.request();
+                      if (!status.isGranted && !status.isLimited) {
+                        await openAppSettings();
+                      }
+                    }
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setBool(_androidStopNotificationsKey, value);
+                    if (!mounted) return;
+                    setState(() => _androidStopNotifications = value);
+                    setSheetState(() {});
+                  },
+                  title: Text(_tr('Уведомлять при остановке', 'Notify when activity stops')),
+                  subtitle: Text(
+                    _tr(
+                      'Настройка сохраняется на Android. Уведомления заработают после появления фонового отслеживания активности в мобильной версии.',
+                      'Saved on Android. Notifications will work once background activity monitoring is implemented in the mobile app.',
+                    ),
+                    style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.4),
+                  ),
+                  activeColor: ChronixApp.accent,
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
