@@ -276,7 +276,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     } finally {
       if (mounted) {
         setState(() => _loading = false);
-        if (_auth.authMethod == 'credentials' && _steamId != null) {
+        if (!Platform.isAndroid && _auth.authMethod == 'credentials' && _steamId != null) {
           unawaited(_preparePresenceConnection());
         }
       }
