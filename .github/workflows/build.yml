@@ -303,15 +303,25 @@ jobs:
           
           import android.content.Intent
           import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
           import androidx.core.content.ContextCompat
+          import com.chronix.steambridge.SteamBridge
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.EventChannel
           import io.flutter.plugin.common.MethodChannel
           
           class MainActivity : FlutterActivity() {
+              private val steamBridge: SteamBridge by lazy { SteamBridge.newSteamBridge() }
+              private val mainHandler = Handler(Looper.getMainLooper())
+              @Volatile private var steamEventSink: EventChannel.EventSink? = null
+          
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
-                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.chronix/background")
+                  val messenger = flutterEngine.dartExecutor.binaryMessenger
+          
+                  MethodChannel(messenger, "com.chronix/background")
                       .setMethodCallHandler { call, result ->
                           when (call.method) {
                               "start" -> {
@@ -334,6 +344,60 @@ jobs:
                               else -> result.notImplemented()
                           }
                       }
+          
+                  MethodChannel(messenger, "com.chronix/steam_auth")
+                      .setMethodCallHandler { call, result ->
+                          try {
+                              when (call.method) {
+                                  "startLogin" -> result.success(steamBridge.startLogin(
+                                      call.argument<String>("username") ?: "",
+                                      call.argument<String>("password") ?: "",
+                                      call.argument<Boolean>("rememberSession") ?: false
+                                  ))
+                                  "startWithToken" -> result.success(steamBridge.startWithToken(
+                                      call.argument<String>("username") ?: "",
+                                      call.argument<String>("refreshToken") ?: ""
+                                  ))
+                                  "submitGuardCode" -> result.success(
+                                      steamBridge.submitGuardCode(call.argument<String>("code") ?: "")
+                                  )
+                                  "stop" -> {
+                                      steamBridge.stop()
+                                      result.success(true)
+                                  }
+                                  "isLoggedIn" -> result.success(steamBridge.isLoggedIn())
+                                  else -> result.notImplemented()
+                              }
+                          } catch (error: Exception) {
+                              result.error("STEAM_AUTH_FAILED", error.message, null)
+                          }
+                      }
+          
+                  EventChannel(messenger, "com.chronix/steam_auth_events")
+                      .setStreamHandler(object : EventChannel.StreamHandler {
+                          @Volatile private var polling = false
+          
+                          override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                              steamEventSink = events
+                              polling = true
+                              Thread({
+                                  while (polling && steamEventSink === events) {
+                                      val event = try { steamBridge.pollEvent(1000L) } catch (_: Exception) { "" }
+                                      if (event.isNotEmpty()) mainHandler.post {
+                                          if (steamEventSink === events) events.success(event)
+                                      }
+                                  }
+                              }, "ChronixSteamEvents").apply {
+                                  isDaemon = true
+                                  start()
+                              }
+                          }
+          
+                          override fun onCancel(arguments: Any?) {
+                              polling = false
+                              steamEventSink = null
+                          }
+                      })
               }
           }
           ''', encoding='utf-8')
