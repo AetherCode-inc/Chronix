@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+enum EmergencyStopResult { noProcess, clearAccepted, clearNotConfirmed }
+
 /// Keeps a verified SteamKit2 sidecar connected and updates the list of AppIDs
 /// Steam is told are currently being played. No game executable is launched.
 class SteamPresenceService {
@@ -162,4 +164,62 @@ class SteamPresenceService {
     _process = null;
     _readyCompleter = null;
   }
+
+  /// Attempts to clear the active AppID list, then shuts down the helper.
+  /// If the helper does not exit cleanly, its process is force-killed.
+  /// Returns whether the helper acknowledged sending the empty list; Steam
+  /// itself does not provide confirmation that the displayed status cleared.
+  Future<EmergencyStopResult> emergencyStop() async {
+    final process = _process;
+    if (process == null) return EmergencyStopResult.noProcess;
+
+    var clearAccepted = false;
+    final requestId = ++_nextRequestId;
+    final completer = Completer<void>();
+    _pendingRequests[requestId] = completer;
+
+    try {
+      process.stdin.writeln(jsonEncode({
+        'requestId': requestId,
+        'appIds': <int>[],
+      }));
+      await process.stdin.flush();
+      await completer.future.timeout(const Duration(seconds: 3));
+      clearAccepted = true;
+    } catch (_) {
+      // Continue with process shutdown even when the clear request times out.
+    } finally {
+      _pendingRequests.remove(requestId);
+    }
+
+    try {
+      if (identical(_process, process)) {
+        process.stdin.writeln(jsonEncode({'command': 'exit'}));
+        await process.stdin.flush();
+        await process.stdin.close();
+      }
+      await process.exitCode.timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // Last resort: do not leave a stuck helper process running.
+      process.kill();
+      try {
+        await process.exitCode.timeout(const Duration(seconds: 2));
+      } catch (_) {
+        // The OS may still be completing process teardown.
+      }
+    }
+
+    await _stdoutSubscription?.cancel();
+    await _stderrSubscription?.cancel();
+    _stdoutSubscription = null;
+    _stderrSubscription = null;
+    _process = null;
+    _readyCompleter = null;
+    _failPending(StateError('Steam presence helper was stopped by emergency stop.'));
+
+    return clearAccepted
+        ? EmergencyStopResult.clearAccepted
+        : EmergencyStopResult.clearNotConfirmed;
+  }
+
 }

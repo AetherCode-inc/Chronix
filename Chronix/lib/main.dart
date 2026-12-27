@@ -124,6 +124,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   bool _messageIsError = false;
   bool _loading = true;
   bool _busy = false;
+  bool _emergencyStopInProgress = false;
   bool _rememberSteamSession = false;
   bool _showSteamPassword = false;
   String _language = 'ru';
@@ -727,7 +728,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   }
 
   Future<void> _startAllGames() async {
-    if (_busy || _games.isEmpty) return;
+    if (_busy || _emergencyStopInProgress || _activeAppIds.isNotEmpty || _games.isEmpty) return;
 
     final wasAlreadyActive = _activeAppIds.isNotEmpty;
     final availableIds = _games.map((game) => game.appId).toSet();
@@ -779,7 +780,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   }
 
   Future<void> _stopAllGames() async {
-    if (_busy) return;
+    if (_busy || _emergencyStopInProgress || _activeAppIds.isEmpty) return;
     if (_auth.authMethod != 'credentials' || _steamId == null) {
       _setMessage(
         _tr('Для фонового режима войди через «Вход по логину» и включи сохранение сессии.',
@@ -813,6 +814,58 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       _setMessage(_cleanError(error), isError: true);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+
+
+  Future<void> _emergencyStop() async {
+    if (_emergencyStopInProgress) return;
+
+    setState(() {
+      _emergencyStopInProgress = true;
+      _message = null;
+    });
+
+    try {
+      // The service first attempts to send an empty AppID list, then asks the
+      // helper to exit so its shutdown cleanup can run. It force-kills a
+      // helper that does not exit within the timeout.
+      final result = await _presence.emergencyStop();
+      await _finishStatsSession();
+      _activeAppIds.clear();
+      await _persistActiveGames();
+
+      final message = switch (result) {
+        EmergencyStopResult.clearAccepted => _tr(
+            'Экстренная остановка завершена: помощник принял команду отправки пустого списка и завершился. Steam не подтверждает сброс статуса.',
+            'Emergency stop completed: the helper accepted the empty-list command and exited. Steam does not confirm that the status was cleared.',
+          ),
+        EmergencyStopResult.clearNotConfirmed => _tr(
+            'Процесс Chronix остановлен, но помощник не подтвердил отправку пустого списка. Steam может ещё некоторое время отображать прежний статус.',
+            'The Chronix helper process was stopped, but it did not confirm sending the empty list. Steam may continue showing the previous status for a while.',
+          ),
+        EmergencyStopResult.noProcess => _tr(
+            'Фоновый процесс Chronix уже не запущен. Локальный список очищен, но текущее состояние статуса в Steam проверить нельзя.',
+            'The Chronix background process was already stopped. The local list was cleared, but the current Steam status cannot be verified.',
+          ),
+      };
+      _setMessage(
+        message,
+        isError: result != EmergencyStopResult.clearAccepted,
+      );
+    } catch (error) {
+      _setMessage(
+        _tr(
+          'Не удалось завершить экстренную остановку: $error',
+          'Emergency stop failed: $error',
+        ),
+        isError: true,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _emergencyStopInProgress = false);
+      }
     }
   }
 
@@ -1061,16 +1114,50 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             style: const TextStyle(color: Color(0xFFADB5C7), height: 1.55, fontSize: 13),
           ),
           const SizedBox(height: 17),
-          OutlinedButton.icon(
-            onPressed: _openDonationPage,
-            icon: const Icon(Icons.volunteer_activism_rounded, size: 18),
-            label: Text(_tr('Поддержать разработчика', 'Support the developer')),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: const Color(0xFFE0D7FF),
-              side: const BorderSide(color: Color(0xFF66528F)),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _openDonationPage,
+                  icon: const Icon(Icons.volunteer_activism_rounded, size: 18),
+                  label: Text(_tr('Поддержать разработчика', 'Support the developer')),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFE0D7FF),
+                    side: const BorderSide(color: Color(0xFF66528F)),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _emergencyStopInProgress ? null : _emergencyStop,
+                  icon: _emergencyStopInProgress
+                      ? const SizedBox(
+                          width: 17,
+                          height: 17,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.power_settings_new_rounded, size: 18),
+                  label: Text(_tr('Экстренный стоп', 'Emergency stop')),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFF9AAA),
+                    side: const BorderSide(color: Color(0xFF9A4054)),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _tr(
+              'Экстренный стоп попробует отправить пустой список и завершит фоновый процесс Chronix, если обычная остановка зависла.',
+              'Emergency stop attempts to send an empty list and terminates the Chronix background process if regular stop hangs.',
             ),
+            style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11, height: 1.45),
           ),
         ],
       ),
@@ -1383,8 +1470,10 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                       children: [
                         Expanded(
                           child: FilledButton.icon(
-                            onPressed: _busy || _games.isEmpty ? null : _startAllGames,
-                            icon: _busy
+                            onPressed: _busy || _emergencyStopInProgress || hasActiveGames || _games.isEmpty
+                                ? null
+                                : _startAllGames,
+                            icon: _busy || _emergencyStopInProgress
                                 ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
                                 : const Icon(Icons.play_arrow_rounded, size: 20),
                             label: Text(_tr('Запустить все', 'Start all'), style: const TextStyle(fontWeight: FontWeight.w800)),
@@ -1399,7 +1488,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                         const SizedBox(width: 9),
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: _busy || _games.isEmpty ? null : _stopAllGames,
+                            onPressed: _busy || _emergencyStopInProgress || !hasActiveGames
+                                ? null
+                                : _stopAllGames,
                             icon: const Icon(Icons.stop_rounded, size: 18),
                             label: Text(_tr('Остановить все', 'Stop all'), style: const TextStyle(fontWeight: FontWeight.w800)),
                             style: OutlinedButton.styleFrom(
