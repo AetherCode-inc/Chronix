@@ -1279,11 +1279,10 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                 const SizedBox(height: 14),
                 if (_steamId == null)
                   _buildAndroidLoginCard()
-                else ...[
+                else
                   _buildAndroidAccountCard(),
-                  const SizedBox(height: 12),
-                  _buildAndroidLibraryCard(),
-                ],
+                const SizedBox(height: 12),
+                _buildAndroidLibraryCard(),
                 const SizedBox(height: 18),
                 Center(
                   child: Text(
