@@ -107,6 +107,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   late final SteamPresenceService _presence = SteamPresenceService(
     helperProvider: _auth.verifiedSteamHelper,
     onDisconnected: (message) {
+      _presenceReady = false;
+      _presenceConnecting = false;
+      _presenceError = message;
       unawaited(_finishStatsSession());
       _activeAppIds.clear();
       unawaited(_persistActiveGames());
@@ -126,6 +129,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   bool _loading = true;
   bool _busy = false;
   bool _emergencyStopInProgress = false;
+  bool _presenceReady = false;
+  bool _presenceConnecting = false;
+  String? _presenceError;
   bool _rememberSteamSession = false;
   bool _showSteamPassword = false;
   String _language = 'ru';
@@ -240,13 +246,76 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
       await _auth.restoreSession();
       _steamId = _auth.steamId;
+      _rememberSteamSession = _auth.authMethod == 'credentials';
     } catch (error) {
       _setMessage(
         _tr('Не удалось загрузить настройки: $error', 'Could not load settings: $error'),
         isError: true,
       );
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+        if (_auth.authMethod == 'credentials' && _steamId != null) {
+          unawaited(_preparePresenceConnection());
+        }
+      }
+    }
+  }
+
+  /// Opens the background SteamKit2 connection before the user presses Start.
+  /// This confirms a live Steam CM login only; it does not prove playtime credit.
+  Future<void> _ensurePresenceConnected() async {
+    final steamId = _steamId;
+    if (steamId == null || _auth.authMethod != 'credentials') {
+      throw StateError(_tr(
+        'Для фонового соединения нужен вход через «Вход по логину».',
+        'Background connection requires “Sign in with username”.',
+      ));
+    }
+
+    if (_presenceReady && _presence.isConnected) return;
+
+    if (mounted) {
+      setState(() {
+        _presenceConnecting = true;
+        _presenceError = null;
+      });
+    }
+
+    try {
+      final hasSavedSession = await _auth.hasRememberedCredentialSession(steamId);
+      if (!hasSavedSession) {
+        throw StateError(_tr(
+          'Включи «Запомнить сессию на этом устройстве» и войди заново. Это нужно для фонового соединения со Steam.',
+          'Enable “Remember this session on this device” and sign in again. This is required for the background Steam connection.',
+        ));
+      }
+
+      await _presence.start();
+      if (mounted) {
+        setState(() {
+          _presenceReady = true;
+          _presenceError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _presenceReady = false;
+          _presenceError = _cleanError(error);
+        });
+      }
+      rethrow;
+    } finally {
+      if (mounted) setState(() => _presenceConnecting = false);
+    }
+  }
+
+  Future<void> _preparePresenceConnection() async {
+    try {
+      await _ensurePresenceConnected();
+    } catch (_) {
+      // The account card shows the connection error; Start can retry on demand.
     }
   }
 
@@ -570,6 +639,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       ),
     );
 
+    var preparePresenceAfterSignIn = false;
     await Future<void>.delayed(const Duration(milliseconds: 120));
     try {
       final signInOperation = _auth.signInWithCredentials(
@@ -608,9 +678,12 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       if (!mounted) return;
       setState(() {
         _steamId = steamId;
+        _presenceReady = false;
+        _presenceError = null;
+        preparePresenceAfterSignIn = _rememberSteamSession;
         _message = _rememberSteamSession
-            ? _tr('Вход выполнен. Сессия сохранена на этом устройстве.', 'Signed in. The session was saved on this device.')
-            : _tr('Вход выполнен. Сессия не будет сохранена после закрытия Chronix.', 'Signed in. The session will not be kept after Chronix closes.');
+            ? _tr('Вход выполнен. Подготавливаю фоновое соединение со Steam…', 'Signed in. Preparing the background Steam connection…')
+            : _tr('Вход выполнен. Сессия не сохранена: включи запоминание, чтобы запускать фоновый режим.', 'Signed in. Session not saved: enable remembering to use background mode.');
         _messageIsError = false;
       });
     } catch (error) {
@@ -623,6 +696,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         if (navigator.canPop()) navigator.pop();
         setState(() => _busy = false);
       }
+    }
+    if (preparePresenceAfterSignIn && mounted) {
+      unawaited(_preparePresenceConnection());
     }
   }
 
@@ -695,6 +771,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       if (!mounted) return;
       setState(() {
         _steamId = null;
+        _presenceReady = false;
+        _presenceConnecting = false;
+        _presenceError = null;
         _message = _tr('Вы вышли из аккаунта Steam.', 'You signed out of Steam.');
         _messageIsError = false;
       });
@@ -785,14 +864,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
     setState(() { _busy = true; _message = null; });
     try {
-      final hasSavedSession = await _auth.hasRememberedCredentialSession(_steamId!);
-      if (!hasSavedSession) {
-        throw StateError(_tr(
-          'Включи «Запомнить сессию на этом устройстве» и войди заново. Это нужно, чтобы Chronix мог подключаться к Steam без повторного ввода пароля.',
-          'Enable “Remember this session on this device” and sign in again. Chronix needs the saved session to connect to Steam without asking for your password again.',
-        ));
-      }
-
+      await _ensurePresenceConnected();
       final combined = <String>{..._activeAppIds, ...targets};
       await _presence.setGames(combined);
       _activeAppIds
@@ -865,6 +937,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       // helper to exit so its shutdown cleanup can run. It force-kills a
       // helper that does not exit within the timeout.
       final result = await _presence.emergencyStop();
+      _presenceReady = false;
+      _presenceConnecting = false;
+      _presenceError = null;
       await _finishStatsSession();
       _activeAppIds.clear();
       await _persistActiveGames();
@@ -1403,6 +1478,38 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   Text(_tr('Steam подключён', 'Steam connected'), style: const TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 4),
                   Text('SteamID64: $_steamId', style: const TextStyle(color: Color(0xFF9EA8BD), fontSize: 11)),
+                  const SizedBox(height: 7),
+                  Row(
+                    children: [
+                      Icon(
+                        _presenceConnecting
+                            ? Icons.sync_rounded
+                            : _presenceReady && _presence.isConnected
+                                ? Icons.cloud_done_rounded
+                                : Icons.cloud_off_rounded,
+                        size: 14,
+                        color: _presenceConnecting
+                            ? const Color(0xFFD8CC7A)
+                            : _presenceReady && _presence.isConnected
+                                ? const Color(0xFF75D6A5)
+                                : const Color(0xFFE0A0A0),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _presenceConnecting
+                              ? _tr('Подключение к Steam для фонового режима…', 'Connecting to Steam for background mode…')
+                              : _presenceReady && _presence.isConnected
+                                  ? _tr('Фоновое соединение со Steam готово', 'Background Steam connection is ready')
+                                  : _presenceError ??
+                                      (_auth.authMethod == 'credentials'
+                                          ? _tr('Фоновое соединение не готово. «Начать» повторит подключение.', 'Background connection is not ready. Start will retry.')
+                                          : _tr('Для фонового режима нужен вход по логину.', 'Background mode requires username sign-in.')),
+                          style: const TextStyle(color: Color(0xFF9EA8BD), fontSize: 10.5),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
