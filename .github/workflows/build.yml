@@ -313,7 +313,7 @@ jobs:
           import io.flutter.plugin.common.MethodChannel
           
           class MainActivity : FlutterActivity() {
-              private val steamBridge: SteamBridge by lazy { SteamBridge.newSteamBridge() }
+              private val steamBridge: SteamBridge by lazy { SteamBridge() }
               private val mainHandler = Handler(Looper.getMainLooper())
               @Volatile private var steamEventSink: EventChannel.EventSink? = null
           
