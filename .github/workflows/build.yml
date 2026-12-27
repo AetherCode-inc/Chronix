@@ -485,16 +485,19 @@ jobs:
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
           NDK_VERSION="27.2.12479018"
+          set +o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          set -o pipefail
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           test -d "$ANDROID_NDK_HOME"
 
           go get golang.org/x/mobile@latest
+          go test ./...
           go install golang.org/x/mobile/cmd/gomobile@latest
           export PATH="$(go env GOPATH)/bin:$PATH"
           gomobile init
           mkdir -p "$CHRONIX_PROJECT_ROOT/android/app/libs"
-          gomobile bind -target=android/arm64 -androidapi 23 -javapkg=com.chronix \
+          gomobile bind -target=android -androidapi 23 -javapkg=com.chronix \
             -o "$CHRONIX_PROJECT_ROOT/android/app/libs/chronixsteam.aar" .
 
           python3 - "$CHRONIX_PROJECT_ROOT" <<'PY'
