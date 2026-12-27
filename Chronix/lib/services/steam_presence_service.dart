@@ -16,14 +16,43 @@ class SteamPresenceService {
   StreamSubscription<String>? _stdoutSubscription;
   StreamSubscription<List<int>>? _stderrSubscription;
   Completer<void>? _readyCompleter;
+  Future<void>? _startFuture;
+  bool _expectedShutdown = false;
   final Map<int, Completer<void>> _pendingRequests = <int, Completer<void>>{};
   int _nextRequestId = 0;
 
-  bool get isConnected => _process != null;
+  bool get isConnected =>
+      _process != null && (_readyCompleter?.isCompleted ?? false);
 
-  Future<void> start() async {
-    if (_process != null) return;
+  /// Starts one SteamKit2 sidecar and waits until Steam has accepted its login.
+  /// Concurrent callers share the same in-flight startup and cannot send a
+  /// request before the ready callback has arrived.
+  Future<void> start() {
+    final pendingStart = _startFuture;
+    if (pendingStart != null) return pendingStart;
 
+    final process = _process;
+    if (process != null) {
+      final ready = _readyCompleter;
+      if (ready == null) {
+        return Future<void>.error(
+          StateError('Steam presence helper is running without a readiness signal.'),
+        );
+      }
+      return ready.future;
+    }
+
+    late final Future<void> startFuture;
+    startFuture = _startInternal();
+    _startFuture = startFuture;
+    return startFuture.whenComplete(() {
+      if (identical(_startFuture, startFuture)) {
+        _startFuture = null;
+      }
+    });
+  }
+
+  Future<void> _startInternal() async {
     final helper = await helperProvider();
     final process = await Process.start(helper.path, const ['presence'], runInShell: false);
     _process = process;
@@ -42,11 +71,15 @@ class SteamPresenceService {
 
     process.exitCode.then((code) {
       if (identical(_process, process)) {
+        final wasReady = ready.isCompleted;
         final error = StateError('Steam presence connection ended (exit code $code).');
         if (!ready.isCompleted) ready.completeError(error);
         _failPending(error);
         _process = null;
         _readyCompleter = null;
+        if (wasReady && !_expectedShutdown) {
+          onDisconnected?.call('Соединение со Steam helper завершилось (код $code).');
+        }
       }
     });
 
@@ -56,7 +89,12 @@ class SteamPresenceService {
       if (identical(_process, process)) {
         process.kill();
         _process = null;
+        _readyCompleter = null;
       }
+      await _stdoutSubscription?.cancel();
+      await _stderrSubscription?.cancel();
+      _stdoutSubscription = null;
+      _stderrSubscription = null;
       rethrow;
     }
   }
@@ -99,7 +137,7 @@ class SteamPresenceService {
       _process = null;
       _readyCompleter = null;
       _failPending(StateError(message));
-      onDisconnected?.call(message);
+      if (!_expectedShutdown) onDisconnected?.call(message);
       if (process != null) process.kill();
       return;
     }
@@ -139,30 +177,43 @@ class SteamPresenceService {
   }
 
   Future<void> close() async {
+    final pendingStart = _startFuture;
+    if (_process == null && pendingStart != null) {
+      try {
+        await pendingStart;
+      } catch (_) {
+        return;
+      }
+    }
+
     final process = _process;
     if (process == null) return;
 
+    _expectedShutdown = true;
     try {
-      await setGames(const <String>[]);
-    } catch (_) {
-      // Continue closing the process; it also sends an empty game list on exit.
-    }
+      try {
+        await setGames(const <String>[]);
+      } catch (_) {
+        // Continue closing the process; it also sends an empty game list on exit.
+      }
 
-    try {
-      process.stdin.writeln(jsonEncode({'command': 'exit'}));
-      await process.stdin.flush();
-      await process.stdin.close();
-      await process.exitCode.timeout(const Duration(seconds: 6));
-    } catch (_) {
-      process.kill();
+      try {
+        process.stdin.writeln(jsonEncode({'command': 'exit'}));
+        await process.stdin.flush();
+        await process.stdin.close();
+        await process.exitCode.timeout(const Duration(seconds: 6));
+      } catch (_) {
+        process.kill();
+      }
+    } finally {
+      await _stdoutSubscription?.cancel();
+      await _stderrSubscription?.cancel();
+      _stdoutSubscription = null;
+      _stderrSubscription = null;
+      if (identical(_process, process)) _process = null;
+      _readyCompleter = null;
+      _expectedShutdown = false;
     }
-
-    await _stdoutSubscription?.cancel();
-    await _stderrSubscription?.cancel();
-    _stdoutSubscription = null;
-    _stderrSubscription = null;
-    _process = null;
-    _readyCompleter = null;
   }
 
   /// Attempts to clear the active AppID list, then shuts down the helper.
@@ -173,53 +224,58 @@ class SteamPresenceService {
     final process = _process;
     if (process == null) return EmergencyStopResult.noProcess;
 
+    _expectedShutdown = true;
     var clearAccepted = false;
     final requestId = ++_nextRequestId;
     final completer = Completer<void>();
     _pendingRequests[requestId] = completer;
 
     try {
-      process.stdin.writeln(jsonEncode({
-        'requestId': requestId,
-        'appIds': <int>[],
-      }));
-      await process.stdin.flush();
-      await completer.future.timeout(const Duration(seconds: 3));
-      clearAccepted = true;
-    } catch (_) {
-      // Continue with process shutdown even when the clear request times out.
-    } finally {
-      _pendingRequests.remove(requestId);
-    }
-
-    try {
-      if (identical(_process, process)) {
-        process.stdin.writeln(jsonEncode({'command': 'exit'}));
-        await process.stdin.flush();
-        await process.stdin.close();
-      }
-      await process.exitCode.timeout(const Duration(seconds: 4));
-    } catch (_) {
-      // Last resort: do not leave a stuck helper process running.
-      process.kill();
       try {
-        await process.exitCode.timeout(const Duration(seconds: 2));
+        process.stdin.writeln(jsonEncode({
+          'requestId': requestId,
+          'appIds': <int>[],
+        }));
+        await process.stdin.flush();
+        await completer.future.timeout(const Duration(seconds: 3));
+        clearAccepted = true;
       } catch (_) {
-        // The OS may still be completing process teardown.
+        // Continue with process shutdown even when the clear request times out.
+      } finally {
+        _pendingRequests.remove(requestId);
       }
+
+      try {
+        if (identical(_process, process)) {
+          process.stdin.writeln(jsonEncode({'command': 'exit'}));
+          await process.stdin.flush();
+          await process.stdin.close();
+        }
+        await process.exitCode.timeout(const Duration(seconds: 4));
+      } catch (_) {
+        // Last resort: do not leave a stuck helper process running.
+        process.kill();
+        try {
+          await process.exitCode.timeout(const Duration(seconds: 2));
+        } catch (_) {
+          // The OS may still be completing process teardown.
+        }
+      }
+
+      await _stdoutSubscription?.cancel();
+      await _stderrSubscription?.cancel();
+      _stdoutSubscription = null;
+      _stderrSubscription = null;
+      _process = null;
+      _readyCompleter = null;
+      _failPending(StateError('Steam presence helper was stopped by emergency stop.'));
+
+      return clearAccepted
+          ? EmergencyStopResult.clearAccepted
+          : EmergencyStopResult.clearNotConfirmed;
+    } finally {
+      _expectedShutdown = false;
     }
-
-    await _stdoutSubscription?.cancel();
-    await _stderrSubscription?.cancel();
-    _stdoutSubscription = null;
-    _stderrSubscription = null;
-    _process = null;
-    _readyCompleter = null;
-    _failPending(StateError('Steam presence helper was stopped by emergency stop.'));
-
-    return clearAccepted
-        ? EmergencyStopResult.clearAccepted
-        : EmergencyStopResult.clearNotConfirmed;
   }
 
 }
