@@ -468,6 +468,71 @@ jobs:
           ''', encoding='utf-8')
           PY
 
+      - name: Set up Go for native Steam bridge
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: true
+          cache-dependency-path: Chronix/steam_mobile/go.mod
+
+      - name: Build native Steam authentication AAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CHRONIX_PROJECT_ROOT/steam_mobile"
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          NDK_VERSION="27.2.12479018"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -d "$ANDROID_NDK_HOME"
+
+          go get golang.org/x/mobile@latest
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          mkdir -p "$CHRONIX_PROJECT_ROOT/android/app/libs"
+          gomobile bind -target=android/arm64 -androidapi 23 -javapkg=com.chronix \
+            -o "$CHRONIX_PROJECT_ROOT/android/app/libs/chronixsteam.aar" .
+
+          python3 - "$CHRONIX_PROJECT_ROOT" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          app = root / "android" / "app"
+          aar = app / "libs" / "chronixsteam.aar"
+          if not aar.is_file() or aar.stat().st_size == 0:
+              raise SystemExit("Native Steam authentication AAR was not generated.")
+
+          kotlin_gradle = app / "build.gradle.kts"
+          groovy_gradle = app / "build.gradle"
+          if kotlin_gradle.exists():
+              path = kotlin_gradle
+              dependency = '    implementation(files("libs/chronixsteam.aar"))'
+          elif groovy_gradle.exists():
+              path = groovy_gradle
+              dependency = "    implementation files('libs/chronixsteam.aar')"
+          else:
+              raise SystemExit("Android app Gradle file was not generated.")
+
+          content = path.read_text(encoding="utf-8")
+          if "chronixsteam.aar" not in content:
+              content, count = re.subn(
+                  r"(?m)^dependencies\s*\{",
+                  "dependencies {\n" + dependency,
+                  content,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit("Could not add the native Steam AAR to Android dependencies.")
+              path.write_text(content, encoding="utf-8")
+          print("Native Steam AAR linked to", path)
+          PY
+
       - name: Install dependencies
         shell: bash
         run: |
