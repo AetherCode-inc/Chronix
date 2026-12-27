@@ -269,11 +269,25 @@ jobs:
           fi
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i 's/android:label="chronix"/android:label="Chronix"/' "$MANIFEST"
-          for permission in INTERNET POST_NOTIFICATIONS REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; do
-            if ! grep -q "android.permission.$permission" "$MANIFEST"; then
-              sed -i "/<application/i\\    <uses-permission android:name=\\"android.permission.$permission\\" />" "$MANIFEST"
-            fi
-          done
+          python3 - "$MANIFEST" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          path = sys.argv[1]
+          ET.register_namespace('android', 'http://schemas.android.com/apk/res/android')
+          tree = ET.parse(path)
+          root = tree.getroot()
+          android = '{http://schemas.android.com/apk/res/android}'
+          required = ('INTERNET', 'POST_NOTIFICATIONS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS')
+          existing = {node.get(android + 'name') for node in root.findall('uses-permission')}
+          for permission in required:
+              name = 'android.permission.' + permission
+              if name not in existing:
+                  node = ET.Element('uses-permission')
+                  node.set(android + 'name', name)
+                  root.insert(0, node)
+          tree.write(path, encoding='utf-8', xml_declaration=True)
+          ET.parse(path)
+          PY
 
       - name: Install dependencies
         shell: bash
