@@ -531,8 +531,7 @@ internal static class Program
                     // own Dota sample to tell Steam which AppIDs are being played.
                     // An empty games_played collection clears the reported status.
                     var gamesPlayed = new ClientMsgProtobuf<CMsgClientGamesPlayed>(
-                        EMsg.ClientGamesPlayed,
-                        SteamKitProtobuf.Model);
+                        EMsg.ClientGamesPlayed);
                     foreach (var appId in appIds)
                     {
                         gamesPlayed.Body.games_played.Add(new CMsgClientGamesPlayed.GamePlayed
@@ -578,8 +577,7 @@ internal static class Program
                 if (client.IsConnected)
                 {
                     var clearGames = new ClientMsgProtobuf<CMsgClientGamesPlayed>(
-                        EMsg.ClientGamesPlayed,
-                        SteamKitProtobuf.Model);
+                        EMsg.ClientGamesPlayed);
                     client.Send(clearGames);
                     await Task.Delay(250);
                 }
