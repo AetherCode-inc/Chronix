@@ -20,6 +20,6 @@ The Android credential sign-in bridge uses the community-developed `go-steam` li
 - Revision: `9a7f19d8abe870053addc3f565238efe67737053`
 - License: BSD 3-Clause
 
-The complete BSD 3-Clause license text is bundled in the Android Steam bridge AAR under `assets/LICENSE.txt` and is also retained in `steam_mobile/LICENSE.txt`. The library performs the Steam authentication exchange locally in the Android app; the Chronix backend does not receive the Steam password.
+The complete BSD 3-Clause license text is included in the Android APK at `assets/licenses/go-steam-LICENSE.txt` and is also retained in `steam_mobile/LICENSE.txt`. The library performs the Steam authentication exchange locally in the Android app; the Chronix backend does not receive the Steam password.
 
 go-steam is not an official Valve product, is not endorsed by Valve, and may require updates if Steam changes its authentication protocol.
