@@ -1,6 +1,6 @@
-# Chronix — Steam Background Presence Manager for Windows
+# Chronix — Steam Account and Game Library Companion
 
-Chronix v1.3.8 is a free, open-source Windows app for selecting multiple Steam AppIDs and sending an active-games status through a persistent SteamKit2 connection. It provides only **Start all** and **Stop all**, editable display names, and Russian/English UI. It does not launch or install local game files.
+Chronix includes a Windows desktop app and an Android companion. The Android app supports Steam sign-in through the official browser flow (when the OpenID service is configured), securely remembers the verified session on the device, and manages a local Steam AppID library with a 32-game selection limit. The current Android companion does not send simulated game-presence or playtime activity.
 
 ## What the app does
 
@@ -20,6 +20,22 @@ Chronix v1.3.8 is a free, open-source Windows app for selecting multiple Steam A
 - Builds the Windows x64 app and the Steam authentication helper through GitHub Actions.
 
 Chronix does not launch `steam://run/<AppID>`, start game executables, or install games. Instead, it opens a SteamKit2 connection and sends the selected AppIDs in Steam's `ClientGamesPlayed` message. An empty list is sent by **Stop all**. This is an unofficial, undocumented-by-Valve integration path: Steam may ignore or change it, may disconnect another Steam session, and does not guarantee that any playtime will be recorded. Valve's Subscriber Agreement and game-specific rules apply; automated or falsified playtime may be restricted or prohibited. Chronix does not claim VAC immunity or guarantee account safety.
+
+## Android companion
+
+The Android companion is designed for phones and tablets:
+
+- Steam identity is verified by opening the official Steam OpenID page in the system browser. Chronix never asks for the Steam password in the Android app.
+- The returned Chronix session token and SteamID are kept in Android secure storage backed by the Android Keystore.
+- The AppID library, custom game names, and selected-game set are stored locally. The UI enforces a maximum of 32 selected games.
+- The library remains usable without signing in; Steam sign-in is optional for associating the verified account.
+- This companion does not send a simulated `ClientGamesPlayed` status and does not automate or falsify playtime.
+
+The Android login button is enabled when the GitHub Actions variable `CHRONIX_AUTH_BASE_URL` contains the HTTPS URL of the deployed OpenID service. If the variable is blank, local library management still works, but Steam sign-in is unavailable.
+
+### Download Android
+
+GitHub Actions builds `Chronix-Android-universal.apk` on pushes to `main`. Versioned GitHub Releases include this APK alongside the Windows ZIP when both platform builds pass. The APK is intended for direct installation; Play Store signing and publishing are not configured.
 
 ## Steam sign-in methods
 
