@@ -411,6 +411,13 @@ jobs:
           cd "$CHRONIX_PROJECT_ROOT"
           flutter pub get
 
+      - name: Generate Chronix Android launcher icon
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CHRONIX_PROJECT_ROOT"
+          dart run flutter_launcher_icons
+
       - name: Analyze and test Android app source
         shell: bash
         run: |
