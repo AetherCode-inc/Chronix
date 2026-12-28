@@ -494,6 +494,7 @@ jobs:
           go get golang.org/x/mobile@latest
           go mod tidy
           python3 "$CHRONIX_PROJECT_ROOT/steam_mobile/patches/patch_go_steam_auth_poll.py"
+          go mod tidy
           go test ./...
           go install golang.org/x/mobile/cmd/gomobile@latest
           export PATH="$(go env GOPATH)/bin:$PATH"
