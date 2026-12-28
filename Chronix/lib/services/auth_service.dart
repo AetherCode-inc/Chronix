@@ -658,7 +658,9 @@ class AuthService {
   Future<void> ensureAndroidCredentialConnection({
     void Function(String message)? onStatus,
   }) async {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid) {
+      return;
+    }
 
     final connected =
         await _androidSteamAuthChannel.invokeMethod<bool>('isLoggedIn') ?? false;

@@ -264,8 +264,6 @@ class SteamPresenceService {
   /// itself does not provide confirmation that the displayed status cleared.
   Future<EmergencyStopResult> emergencyStop() async {
     if (Platform.isAndroid) {
-      _androidHealthTimer?.cancel();
-      _androidHealthTimer = null;
       final result = await _androidSteamChannel.invokeMethod<String>('emergencyStop');
       _androidConnected = false;
       return result == 'clear_submitted'
