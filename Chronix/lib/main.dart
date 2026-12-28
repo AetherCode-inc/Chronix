@@ -1071,14 +1071,24 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       // It persists the AppIDs and owns reconnection independently of Flutter.
       if (Platform.isAndroid) {
         await _startAndroidForegroundService(combined);
+        // From this point the foreground service has durably accepted the
+        // requested AppIDs. Mark the session active before any login wait so
+        // Activity disposal cannot mistake it for an idle app and stop Steam.
+        _activeAppIds
+          ..clear()
+          ..addAll(combined);
+        if (!wasAlreadyActive) _beginStatsSession();
+        await _persistActiveGames();
       }
       await _ensurePresenceConnected();
       await _presence.setGames(combined);
-      _activeAppIds
-        ..clear()
-        ..addAll(combined);
-      if (!wasAlreadyActive) _beginStatsSession();
-      await _persistActiveGames();
+      if (!Platform.isAndroid) {
+        _activeAppIds
+          ..clear()
+          ..addAll(combined);
+        if (!wasAlreadyActive) _beginStatsSession();
+        await _persistActiveGames();
+      }
       _setMessage(
         _tr(
           Platform.isAndroid

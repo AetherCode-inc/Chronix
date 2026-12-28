@@ -474,6 +474,10 @@ jobs:
                                       result.error("BACKGROUND_CREDENTIALS_MISSING", "A remembered Steam session is required.", null)
                                       return@setMethodCallHandler
                                   }
+                                  if (!ChronixSteamSessionStore.save(this, username, refreshToken, appIds)) {
+                                      result.error("BACKGROUND_SESSION_SAVE_FAILED", "Could not securely save the active Steam session.", null)
+                                      return@setMethodCallHandler
+                                  }
                                   val intent = Intent(this, ChronixBackgroundService::class.java)
                                       .putExtra("title", call.argument<String>("title") ?: "Chronix")
                                       .putExtra("text", call.argument<String>("text") ?: "Running in background")
