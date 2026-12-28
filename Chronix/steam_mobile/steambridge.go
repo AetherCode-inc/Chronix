@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -362,21 +363,94 @@ func (b *SteamBridge) IsLoggedIn() bool {
 	return b.loggedIn
 }
 
+// SetGamesPlayed sends selected AppIDs through the authenticated Steam connection.
+// Steam does not acknowledge that this status was accepted or credited.
+func (b *SteamBridge) SetGamesPlayed(appIDsJSON string) string {
+	appIDs, err := parseGameIDs(appIDsJSON)
+	if err != nil {
+		return err.Error()
+	}
+
+	b.mu.Lock()
+	client := b.client
+	loggedIn := b.loggedIn
+	b.mu.Unlock()
+
+	if client == nil || !loggedIn || !client.Connected() {
+		return "Нет активного соединения со Steam. Повтори вход и попробуй снова."
+	}
+
+	client.GC.SetGamesPlayed(appIDs...)
+	return ""
+}
+
+// EmergencyStop attempts to clear the active-game status and disconnects the
+// native Steam session. Steam does not acknowledge that the visible status cleared.
+func (b *SteamBridge) EmergencyStop() string {
+	b.mu.Lock()
+	client := b.client
+	loggedIn := b.loggedIn
+	b.mu.Unlock()
+
+	if client == nil {
+		return "no_session"
+	}
+	if loggedIn && client.Connected() {
+		b.Stop()
+		return "clear_submitted"
+	}
+	b.Stop()
+	return "no_session"
+}
+
 // Stop cancels authentication or disconnects the active Steam session.
 func (b *SteamBridge) Stop() {
 	b.mu.Lock()
 	cancel := b.cancel
 	client := b.client
+	wasLoggedIn := b.loggedIn
 	b.active = false
 	b.loggedIn = false
 	b.guardReplies = nil
 	b.mu.Unlock()
+
+	// Submit an empty list while the authenticated connection is still open.
+	// This is best-effort; Steam does not return a confirmation for this message.
+	if client != nil && wasLoggedIn && client.Connected() {
+		client.GC.SetGamesPlayed()
+		time.Sleep(250 * time.Millisecond)
+	}
 	if cancel != nil {
 		cancel()
 	}
 	if client != nil {
 		client.Disconnect()
 	}
+}
+
+func parseGameIDs(encoded string) ([]uint64, error) {
+	var rawIDs []string
+	if err := json.Unmarshal([]byte(encoded), &rawIDs); err != nil || rawIDs == nil {
+		return nil, errors.New("Список игр имеет неверный формат.")
+	}
+	if len(rawIDs) > 32 {
+		return nil, errors.New("Можно отправить не более 32 AppID за раз.")
+	}
+
+	ids := make([]uint64, 0, len(rawIDs))
+	seen := make(map[uint64]struct{}, len(rawIDs))
+	for _, rawID := range rawIDs {
+		id, err := strconv.ParseUint(strings.TrimSpace(rawID), 10, 32)
+		if err != nil || id == 0 {
+			return nil, errors.New("Каждый Steam AppID должен быть положительным числом.")
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func (b *SteamBridge) emit(event map[string]any) {

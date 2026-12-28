@@ -592,6 +592,43 @@ class AuthService {
     return session['status'] == 'success' && session['steamId'] == expectedSteamId;
   }
 
+  /// Re-establishes the native Android Steam CM session after emergency stop.
+  /// The refresh token stays in Android secure storage and is never exposed to Flutter UI.
+  Future<void> ensureAndroidCredentialConnection({
+    void Function(String message)? onStatus,
+  }) async {
+    if (!Platform.isAndroid) return;
+
+    final connected =
+        await _androidSteamAuthChannel.invokeMethod<bool>('isLoggedIn') ?? false;
+    if (connected) {
+      authMethod = 'credentials';
+      return;
+    }
+
+    final username = await _mobileStorage.read(key: _mobileCredentialUsernameKey);
+    final refreshToken = await _mobileStorage.read(key: _mobileCredentialTokenKey);
+    if (username == null || username.isEmpty ||
+        refreshToken == null || refreshToken.isEmpty) {
+      throw StateError(
+        'Не найдена сохранённая сессия Steam. Войди по логину и включи запоминание сессии.',
+      );
+    }
+
+    final restoredSteamId = await _runAndroidSteamAuth(
+      method: 'startWithToken',
+      arguments: {'username': username, 'refreshToken': refreshToken},
+      rememberSession: true,
+      requestGuardCode: ({required codeType, required email, required previousCodeWasIncorrect}) async => null,
+      onStatus: onStatus ?? (_) {},
+    );
+
+    steamId = restoredSteamId;
+    token = refreshToken;
+    authMethod = 'credentials';
+    await _mobileStorage.write(key: _mobileSteamIdKey, value: restoredSteamId);
+  }
+
   File get _steamHelperFile {
     final executableDirectory = File(Platform.resolvedExecutable).parent;
     return File('${executableDirectory.path}${Platform.pathSeparator}steam-auth'

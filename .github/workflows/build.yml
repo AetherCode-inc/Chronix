@@ -366,6 +366,10 @@ jobs:
                                       result.success(true)
                                   }
                                   "isLoggedIn" -> result.success(steamBridge.isLoggedIn())
+                                  "setGamesPlayed" -> result.success(steamBridge.setGamesPlayed(
+                                      call.argument<String>("appIds") ?: "[]"
+                                  ))
+                                  "emergencyStop" -> result.success(steamBridge.emergencyStop())
                                   else -> result.notImplemented()
                               }
                           } catch (error: Exception) {

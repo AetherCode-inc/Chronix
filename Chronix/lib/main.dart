@@ -101,10 +101,10 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   static const String _languageKey = 'chronix.language';
   static const String _selectedGamesKey = 'chronix.selected_app_ids';
   static const String _legacySelectedGameKey = 'chronix.selected_app_id';
+  static const String _emptyLibraryMigrationKey = 'chronix.migration.remove_default_cs2_v1';
   static const String _activeGamesKey = 'chronix.active_app_ids';
   static const String _statsRunsKey = 'chronix.stats.status_runs';
   static const String _statsTotalSecondsKey = 'chronix.stats.active_status_seconds';
-  static const String _cs2TestPresetAppliedKey = 'chronix.test_preset.cs2.1_3_12';
   static const int _maxConcurrentGames = 32;
 
   final AuthService _auth = AuthService();
@@ -206,28 +206,19 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         await preferences.remove('games');
       }
 
-      // Keep Counter-Strike 2 (AppID 730) available as the single default test game.
-      final cs2Index = _games.indexWhere((game) => game.appId == '730');
-      if (cs2Index < 0) {
-        _games = [
-          ..._games,
-          const GameEntry(appId: '730', customName: 'Counter-Strike 2'),
-        ];
-        await preferences.setString(
-          'games',
-          jsonEncode(_games.map((game) => game.toJson()).toList()),
-        );
-      } else if (_games[cs2Index].customName?.trim().isEmpty ?? true) {
-        _games[cs2Index] = const GameEntry(
-          appId: '730',
-          customName: 'Counter-Strike 2',
-        );
-        await preferences.setString(
-          'games',
-          jsonEncode(_games.map((game) => game.toJson()).toList()),
-        );
+      // Earlier beta builds inserted CS2 automatically. Remove that one-time test preset
+      // from existing libraries, then leave future user-added games untouched.
+      if (!(preferences.getBool(_emptyLibraryMigrationKey) ?? false)) {
+        final previousLength = _games.length;
+        _games = _games.where((game) => game.appId != '730').toList();
+        if (_games.length != previousLength) {
+          await preferences.setString(
+            'games',
+            jsonEncode(_games.map((game) => game.toJson()).toList()),
+          );
+        }
+        await preferences.setBool(_emptyLibraryMigrationKey, true);
       }
-
       // Multi-select migration from the previous single-selected-AppID key.
       final savedSelectedGames = preferences.getString(_selectedGamesKey);
       if (savedSelectedGames != null) {
@@ -249,13 +240,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
           ..clear()
           ..addAll(cappedSelection.take(_maxConcurrentGames));
       }
-      // On this version's first launch, select CS2 only for the requested test.
-      if (!(preferences.getBool(_cs2TestPresetAppliedKey) ?? false)) {
-        _selectedAppIds
-          ..clear()
-          ..add('730');
-        await preferences.setBool(_cs2TestPresetAppliedKey, true);
-      }
+      // Remove the previous beta's automatic CS2 selection flag.
+      await preferences.remove('chronix.test_preset.cs2.1_3_12');
       await preferences.remove(_legacySelectedGameKey);
       await _persistSelectedGames();
 
@@ -294,7 +280,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       ));
     }
 
-    if (_presenceReady && _presence.isConnected) return;
+    if (_presenceReady && _presence.isConnected && !Platform.isAndroid) return;
 
     if (mounted) {
       setState(() {
@@ -312,6 +298,11 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         ));
       }
 
+      if (Platform.isAndroid) {
+        await _auth.ensureAndroidCredentialConnection(
+          onStatus: (message) => _setMessage(message, isError: false),
+        );
+      }
       await _presence.start();
       if (mounted) {
         setState(() {
@@ -951,8 +942,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       if (!wasAlreadyActive) _beginStatsSession();
       await _persistActiveGames();
       _setMessage(
-        _tr('Команда отправки статуса для ${combined.length} AppID передана помощнику SteamKit2. Steam не подтвердил принятие статуса или начисление времени.',
-            'The status request for ${combined.length} AppID(s) was passed to the SteamKit2 helper. Steam has not confirmed acceptance or playtime credit.'),
+        _tr(
+          Platform.isAndroid
+              ? 'Команда отправки статуса для ${combined.length} AppID передана мобильному Steam-клиенту. Steam не подтвердил принятие статуса или начисление времени.'
+              : 'Команда отправки статуса для ${combined.length} AppID передана помощнику SteamKit2. Steam не подтвердил принятие статуса или начисление времени.',
+          Platform.isAndroid
+              ? 'The status request for ${combined.length} AppID(s) was sent to the mobile Steam client. Steam has not confirmed acceptance or playtime credit.'
+              : 'The status request for ${combined.length} AppID(s) was sent to the SteamKit2 helper. Steam has not confirmed acceptance or playtime credit.',
+        ),
         isError: false,
       );
     } catch (error) {
@@ -1011,9 +1008,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     });
 
     try {
-      // The service first attempts to send an empty AppID list, then asks the
-      // helper to exit so its shutdown cleanup can run. It force-kills a
-      // helper that does not exit within the timeout.
+      // Send a best-effort empty AppID list, then close the native Android
+      // session or stop the Windows helper, depending on the current platform.
       final result = await _presence.emergencyStop();
       _presenceReady = false;
       _presenceConnecting = false;
@@ -1028,12 +1024,20 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             'Emergency stop completed: the helper accepted the empty-list command and exited. Steam does not confirm that the status was cleared.',
           ),
         EmergencyStopResult.clearNotConfirmed => _tr(
-            'Процесс Chronix остановлен, но помощник не подтвердил отправку пустого списка. Steam может ещё некоторое время отображать прежний статус.',
-            'The Chronix helper process was stopped, but it did not confirm sending the empty list. Steam may continue showing the previous status for a while.',
+            Platform.isAndroid
+                ? 'Соединение Steam отключено после отправки команды очистки. Steam не подтверждает, что прежний статус уже исчез.'
+                : 'Процесс Chronix остановлен, но помощник не подтвердил отправку пустого списка. Steam может ещё некоторое время отображать прежний статус.',
+            Platform.isAndroid
+                ? 'The Steam connection was disconnected after submitting the clear command. Steam does not confirm that the previous status has disappeared.'
+                : 'The Chronix helper process was stopped, but it did not confirm sending the empty list. Steam may continue showing the previous status for a while.',
           ),
         EmergencyStopResult.noProcess => _tr(
-            'Фоновый процесс Chronix уже не запущен. Локальный список очищен, но текущее состояние статуса в Steam проверить нельзя.',
-            'The Chronix background process was already stopped. The local list was cleared, but the current Steam status cannot be verified.',
+            Platform.isAndroid
+                ? 'Подключение Steam уже не было активно. Локальный список очищен, текущее состояние статуса проверить нельзя.'
+                : 'Фоновый процесс Chronix уже не запущен. Локальный список очищен, но текущее состояние статуса в Steam проверить нельзя.',
+            Platform.isAndroid
+                ? 'The Steam connection was already inactive. The local list was cleared, but the current Steam status cannot be checked.'
+                : 'The Chronix background process was already stopped. The local list was cleared, but the current Steam status cannot be verified.',
           ),
       };
       _setMessage(
@@ -1393,8 +1397,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
           const SizedBox(height: 10),
           Text(
             _tr(
-              'Android-версия не отправляет фиктивный статус «играет» и не имитирует игровую активность.',
-              'The Android version does not submit a fake “playing” status or simulate gameplay activity.',
+              'Android отправляет выбранные AppID как статус активных игр. Steam может игнорировать этот статус и не гарантирует начисление игрового времени.',
+              'Android submits selected AppIDs as an active-games status. Steam may ignore this status and does not guarantee playtime credit.',
             ),
             style: const TextStyle(color: Color(0xFFE0CDA1), height: 1.45, fontSize: 11),
           ),
@@ -1413,6 +1417,37 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
               ),
             ),
           ),
+          if (_canShowEmergencyStop) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _emergencyStopInProgress ? null : _emergencyStop,
+                icon: _emergencyStopInProgress
+                    ? const SizedBox(
+                        width: 17,
+                        height: 17,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.power_settings_new_rounded, size: 18),
+                label: Text(_tr('Экстренный стоп', 'Emergency stop')),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFFF9AAA),
+                  side: const BorderSide(color: Color(0xFF9A4054)),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _tr(
+                'Отправляет команду очистки статуса и отключает мобильное соединение Steam.',
+                'Submits a status-clear command and disconnects the mobile Steam session.',
+              ),
+              style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11, height: 1.45),
+            ),
+          ],
         ],
       ),
     );
@@ -1707,8 +1742,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             const SizedBox(height: 9),
             Text(
               _tr(
-                'Добавляй игры по Steam AppID и отмечай нужные. Выбор сохраняется на устройстве; одновременно можно отметить не более 32.',
-                'Add games by Steam AppID and select the ones you need. Your list is saved on this device; no more than 32 can be selected at once.',
+                'Библиотека изначально пустая. Добавляй игры по Steam AppID и отмечай нужные. Одновременно можно выбрать не более 32 игр.',
+                'The library starts empty. Add games by Steam AppID and select the ones you need. You can select up to 32 games at once.',
               ),
               style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.45),
             ),
@@ -1755,6 +1790,16 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                 _androidGameRow(game),
                 const SizedBox(height: 7),
               ],
+            const SizedBox(height: 12),
+            _buildStartStopButtons(),
+            const SizedBox(height: 8),
+            Text(
+              _tr(
+                '«Начать» доступна после добавления хотя бы одной игры. «Стоп» отправляет Steam пустой список AppID. Ответ не подтверждает начисление игрового времени.',
+                '“Start” becomes available after you add at least one game. “Stop” sends Steam an empty AppID list. A response does not confirm playtime credit.',
+              ),
+              style: const TextStyle(color: Color(0xFF929CB2), fontSize: 11, height: 1.45),
+            ),
           ],
         ),
       ),
@@ -2146,6 +2191,47 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     );
   }
 
+  Widget _buildStartStopButtons() {
+    final hasActiveGames = _activeAppIds.isNotEmpty;
+    return Row(
+      children: [
+        Expanded(
+          child: FilledButton.icon(
+            onPressed: _busy || _emergencyStopInProgress || hasActiveGames || _games.isEmpty
+                ? null
+                : _startAllGames,
+            icon: _busy || _emergencyStopInProgress
+                ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.play_arrow_rounded, size: 20),
+            label: Text(_tr('Начать', 'Start'), style: const TextStyle(fontWeight: FontWeight.w800)),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF7654D8),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ),
+        const SizedBox(width: 9),
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: _busy || _emergencyStopInProgress || !hasActiveGames
+                ? null
+                : _stopAllGames,
+            icon: const Icon(Icons.stop_rounded, size: 18),
+            label: Text(_tr('Стоп', 'Stop'), style: const TextStyle(fontWeight: FontWeight.w800)),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFFF9AAA),
+              side: const BorderSide(color: Color(0xFF8A4054)),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildLibraryCard() {
     final hasActiveGames = _activeAppIds.isNotEmpty;
     return Card(
@@ -2176,8 +2262,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             const SizedBox(height: 9),
             Text(
               _tr(
-                'Для текущего теста заранее выбран Counter-Strike 2 (AppID 730). «Начать» отправляет выбранный список AppID, а «Стоп» отправляет пустой список. Отправка статуса не подтверждает начисление часов.',
-                'Counter-Strike 2 (AppID 730) is preselected for the current test. “Start” submits the selected AppID list, while “Stop” submits an empty list. Sending a status does not confirm playtime credit.',
+                'Библиотека изначально пустая. Добавь игры по Steam AppID и выбери нужные. «Начать» отправляет выбранные AppID, а «Стоп» отправляет пустой список. Steam не подтверждает начисление часов.',
+                'The library starts empty. Add games by Steam AppID and select the ones you need. “Start” submits the selected AppIDs, while “Stop” sends an empty list. Steam does not confirm playtime credit.',
               ),
               style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 12, height: 1.5),
             ),
@@ -2203,7 +2289,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
               ],
             ),
             const SizedBox(height: 18),
-            if (_games.isEmpty)
+            if (_games.isEmpty) ...[
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 18),
@@ -2217,7 +2303,10 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                     Text(_tr('Добавь первую игру по её AppID.', 'Add your first game using its AppID.'), style: const TextStyle(color: Color(0xFF828DA4), fontSize: 11)),
                   ],
                 ),
-              )
+              ),
+              const SizedBox(height: 12),
+              _buildStartStopButtons(),
+            ]
             else ...[
               Container(
                 padding: const EdgeInsets.all(15),

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 enum EmergencyStopResult { noProcess, clearAccepted, clearNotConfirmed }
 
 /// Keeps a verified SteamKit2 sidecar connected and updates the list of AppIDs
@@ -19,15 +21,27 @@ class SteamPresenceService {
   Future<void>? _startFuture;
   bool _expectedShutdown = false;
   final Map<int, Completer<void>> _pendingRequests = <int, Completer<void>>{};
+  static const MethodChannel _androidSteamChannel = MethodChannel('com.chronix/steam_auth');
+  bool _androidConnected = false;
   int _nextRequestId = 0;
 
-  bool get isConnected =>
-      _process != null && (_readyCompleter?.isCompleted ?? false);
+  bool get isConnected => Platform.isAndroid
+      ? _androidConnected
+      : _process != null && (_readyCompleter?.isCompleted ?? false);
 
   /// Starts one SteamKit2 sidecar and waits until Steam has accepted its login.
   /// Concurrent callers share the same in-flight startup and cannot send a
   /// request before the ready callback has arrived.
-  Future<void> start() {
+  Future<void> start() async {
+    if (Platform.isAndroid) {
+      final connected = await _androidSteamChannel.invokeMethod<bool>('isLoggedIn') ?? false;
+      _androidConnected = connected;
+      if (!connected) {
+        throw StateError('Нет активного соединения со Steam. Повтори вход или нажми «Начать» ещё раз.');
+      }
+      return;
+    }
+
     final pendingStart = _startFuture;
     if (pendingStart != null) return pendingStart;
 
@@ -106,6 +120,18 @@ class SteamPresenceService {
     }
     final ids = parsed.cast<int>().toSet().toList()..sort();
 
+    if (Platform.isAndroid) {
+      await start();
+      final error = await _androidSteamChannel.invokeMethod<String>(
+        'setGamesPlayed',
+        {'appIds': jsonEncode(ids.map((id) => id.toString()).toList())},
+      );
+      if (error != null && error.trim().isNotEmpty) {
+        throw StateError(error);
+      }
+      return;
+    }
+
     await start();
     final process = _process;
     if (process == null) throw StateError('Steam presence connection is not available.');
@@ -177,6 +203,15 @@ class SteamPresenceService {
   }
 
   Future<void> close() async {
+    if (Platform.isAndroid) {
+      try {
+        await emergencyStop();
+      } catch (_) {
+        // App teardown must not be blocked by a native bridge shutdown error.
+      }
+      return;
+    }
+
     final pendingStart = _startFuture;
     if (_process == null && pendingStart != null) {
       try {
@@ -221,6 +256,14 @@ class SteamPresenceService {
   /// Returns whether the helper acknowledged sending the empty list; Steam
   /// itself does not provide confirmation that the displayed status cleared.
   Future<EmergencyStopResult> emergencyStop() async {
+    if (Platform.isAndroid) {
+      final result = await _androidSteamChannel.invokeMethod<String>('emergencyStop');
+      _androidConnected = false;
+      return result == 'clear_submitted'
+          ? EmergencyStopResult.clearNotConfirmed
+          : EmergencyStopResult.noProcess;
+    }
+
     final process = _process;
     if (process == null) return EmergencyStopResult.noProcess;
 

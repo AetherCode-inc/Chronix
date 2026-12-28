@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.20 Beta — Android library and session controls (2026-12-28)
+
+- Start with an empty game library; remove the previous beta's automatically seeded CS2 (AppID 730) once during upgrade while preserving other user-added games.
+- Add visible Android Start and Stop controls and connect them to the native Steam client using the pinned go-steam active-games API.
+- Place Emergency Stop directly below Support the developer on Android. It submits a best-effort empty game list and disconnects the mobile Steam session; Start can reconnect from the locally stored refresh token.
+- Add Go tests for AppID parsing, empty-list handling, duplicates, invalid IDs, and the 32-game limit.
+- Steam does not acknowledge the active-games status or guarantee that playtime is credited.
+
 ## v1.3.8 — Background multi-game presence
 
 - Replaced `steam://run/<AppID>` and local process inspection with a persistent SteamKit2 session that sends `ClientGamesPlayed` AppID lists.
