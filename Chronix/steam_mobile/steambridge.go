@@ -13,6 +13,7 @@ import (
 
 	"github.com/paralin/go-steam"
 	"github.com/paralin/go-steam/protocol/protobuf/unified"
+	"github.com/paralin/go-steam/protocol/steamlang"
 )
 
 // SteamBridge keeps Steam authentication on the Android device. Passwords are
@@ -249,6 +250,11 @@ func (b *SteamBridge) run(
 						})
 						return
 					}
+
+					// Match the working Windows client and standard go-steam
+					// login flow: publish an Online persona before game status.
+					client.Social.SetPersonaState(steamlang.EPersonaState_Online)
+
 					b.emit(map[string]any{
 						"type": "authenticated",
 						"steamId": fmt.Sprintf("%d", steamID),

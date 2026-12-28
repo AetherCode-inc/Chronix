@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.30 Beta — Android Steam presence and background reliability (2026-12-28)
+
+- Publish the Android Steam persona as Online immediately after the CM login, before sending active-game AppIDs. This matches the Windows client's Steam presence initialization.
+- Start the Android foreground service automatically before submitting the first active-game status; the battery-optimization exemption remains an optional additional setting.
+- Keep the CPU awake with a partial WakeLock while the foreground farming session is active, so Steam heartbeats can continue with the screen off.
+- Share one native SteamBridge instance between the Android activity and foreground service.
+- Handle Android 15+ dataSync foreground-service timeout by submitting an empty game list, disconnecting cleanly, releasing the WakeLock, and notifying the user. Android may limit this service to six background hours per 24-hour period.
+- Monitor the native Steam connection while farming; when it drops, stop the local timer, clear stale active AppIDs, and let the next Start/Stop reconnect using the remembered refresh token.
+- Add a confirmation-protected “Reset statistics” action. Resetting while active starts a fresh local statistics interval without stopping the Steam session.
+- Steam does not acknowledge the active-games status or guarantee that playtime is credited.
+
 ## v0.20 Beta — Android library and session controls (2026-12-28)
 
 - Start with an empty game library; remove the previous beta's automatically seeded CS2 (AppID 730) once during upgrade while preserving other user-added games.

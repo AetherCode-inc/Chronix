@@ -149,6 +149,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   int _statsSessionPersistedSeconds = 0;
   Timer? _statsTimer;
   bool _statsCheckpointInFlight = false;
+  bool _statsResetInProgress = false;
 
   bool get _isEnglish => _language == 'en';
 
@@ -359,9 +360,6 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
   void _beginStatsSession() {
     if (_statsSessionStartedAt != null) return;
-    if (Platform.isAndroid && _androidBackgroundPermissionRequested) {
-      unawaited(_startAndroidForegroundService());
-    }
 
     _statsSessionStartedAt = DateTime.now();
     _statsSessionPersistedSeconds = 0;
@@ -383,7 +381,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
   Future<void> _checkpointStats() async {
     final startedAt = _statsSessionStartedAt;
-    if (startedAt == null || _statsCheckpointInFlight) return;
+    if (startedAt == null || _statsCheckpointInFlight || _statsResetInProgress) return;
 
     final elapsed = DateTime.now().difference(startedAt).inSeconds;
     final delta = elapsed - _statsSessionPersistedSeconds;
@@ -405,7 +403,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   }
 
   Future<void> _startAndroidForegroundService() async {
-    if (!Platform.isAndroid || !_androidBackgroundPermissionRequested) return;
+    if (!Platform.isAndroid) return;
     try {
       await _androidBackgroundChannel.invokeMethod<void>('start', {
         'title': 'Chronix работает в фоне',
@@ -494,12 +492,74 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
           ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: () => _confirmStatisticsReset(dialogContext),
+            icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+            label: Text(_tr('Сбросить статистику', 'Reset statistics')),
+            style: TextButton.styleFrom(foregroundColor: const Color(0xFFFF9AAA)),
+          ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: Text(_tr('Закрыть', 'Close')),
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _confirmStatisticsReset(BuildContext dialogContext) async {
+    final confirmed = await showDialog<bool>(
+      context: dialogContext,
+      builder: (confirmationContext) => AlertDialog(
+        backgroundColor: const Color(0xFF171B2A),
+        title: Text(_tr('Сбросить статистику?', 'Reset statistics?')),
+        content: Text(_tr(
+          'Количество запусков и накопленное время Chronix будут обнулены. Текущая активная сессия продолжит работу и начнёт считаться заново.',
+          'Chronix session count and accumulated time will be cleared. An active session will continue and start counting from zero.',
+        )),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(confirmationContext).pop(false),
+            child: Text(_tr('Отмена', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(confirmationContext).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF9A4054),
+              foregroundColor: Colors.white,
+            ),
+            child: Text(_tr('Сбросить', 'Reset')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    _statsResetInProgress = true;
+    try {
+      // Let any already-running checkpoint finish before writing the reset values.
+      while (_statsCheckpointInFlight) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+
+      final sessionIsActive = _statsSessionStartedAt != null;
+      _statsRunCount = sessionIsActive ? 1 : 0;
+      _statsTotalSeconds = 0;
+      _statsSessionStartedAt = sessionIsActive ? DateTime.now() : null;
+      _statsSessionPersistedSeconds = 0;
+      await _saveStatsCounters();
+    } finally {
+      _statsResetInProgress = false;
+    }
+
+    if (!mounted) return;
+    if (dialogContext.mounted) {
+      Navigator.of(dialogContext).pop();
+    }
+    setState(() {});
+    _setMessage(
+      _tr('Статистика Chronix сброшена.', 'Chronix statistics have been reset.'),
+      isError: false,
     );
   }
 
@@ -934,6 +994,11 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     setState(() { _busy = true; _message = null; });
     try {
       await _ensurePresenceConnected();
+      // Start the foreground service before announcing games so the native
+      // Steam connection stays alive when Android backgrounds the activity.
+      if (Platform.isAndroid) {
+        await _startAndroidForegroundService();
+      }
       final combined = <String>{..._activeAppIds, ...targets};
       await _presence.setGames(combined);
       _activeAppIds
@@ -978,9 +1043,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
           'Enable “Remember this session on this device” and sign in again.',
         ));
       }
+      if (Platform.isAndroid) {
+        // Reconnect from the remembered refresh token if Android dropped the
+        // background CM session while the app was suspended.
+        await _ensurePresenceConnected();
+      }
       final stoppedCount = _activeAppIds.length;
-      // Starting the helper if needed and sending an empty list clears any
-      // previously reported AppIDs without looking for installed game files.
+      // Sending an empty list clears the reported AppIDs without looking for
+      // installed game files.
       await _presence.setGames(const <String>[]);
       await _finishStatsSession(notify: true);
       _activeAppIds.clear();
@@ -1517,8 +1587,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   title: Text(_tr('Разрешить работу в фоне', 'Allow background operation')),
                   subtitle: Text(
                     _tr(
-                      'Разрешает Chronix работать в фоне без агрессивного ограничения батареи. Во время активности запускается постоянный сервис Android.',
-                      'Allows Chronix to run without aggressive battery restrictions. Android starts a foreground service while activity is running.',
+                      'Исключение из оптимизации батареи помогает Android не ограничивать сетевую сессию. Постоянное уведомление запускается автоматически при нажатии «Начать».',
+                      'Exempting Chronix from battery optimization helps Android keep the network session alive. The foreground notification starts automatically when you tap Start.',
                     ),
                     style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.4),
                   ),

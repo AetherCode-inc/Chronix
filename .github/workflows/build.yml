@@ -277,7 +277,7 @@ jobs:
           tree = ET.parse(path)
           root = tree.getroot()
           android = '{http://schemas.android.com/apk/res/android}'
-          required = ('INTERNET', 'POST_NOTIFICATIONS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC')
+          required = ('INTERNET', 'POST_NOTIFICATIONS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'WAKE_LOCK')
           existing = {node.get(android + 'name') for node in root.findall('uses-permission')}
           for permission in required:
               name = 'android.permission.' + permission
@@ -312,8 +312,13 @@ jobs:
           import io.flutter.plugin.common.EventChannel
           import io.flutter.plugin.common.MethodChannel
           
+          internal object ChronixSteamBridgeHolder {
+              val instance: SteamBridge by lazy { SteamBridge() }
+          }
+
           class MainActivity : FlutterActivity() {
-              private val steamBridge: SteamBridge by lazy { SteamBridge() }
+              private val steamBridge: SteamBridge
+                  get() = ChronixSteamBridgeHolder.instance
               private val mainHandler = Handler(Looper.getMainLooper())
               @Volatile private var steamEventSink: EventChannel.EventSink? = null
           
@@ -416,8 +421,11 @@ jobs:
           import android.content.Intent
           import android.os.Build
           import android.os.IBinder
+          import android.os.PowerManager
           
           class ChronixBackgroundService : Service() {
+              private var cpuWakeLock: PowerManager.WakeLock? = null
+
               companion object {
                   private const val CHANNEL_ID = "chronix_background"
                   private const val RUNNING_ID = 7301
@@ -448,6 +456,16 @@ jobs:
               override fun onCreate() {
                   super.onCreate()
                   ensureChannel(this)
+
+                  // Keep the Go Steam client heartbeat running while the screen is off.
+                  val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+                  cpuWakeLock = powerManager.newWakeLock(
+                      PowerManager.PARTIAL_WAKE_LOCK,
+                      "Chronix::SteamSession"
+                  ).apply {
+                      setReferenceCounted(false)
+                      acquire()
+                  }
               }
           
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -467,6 +485,32 @@ jobs:
                   return START_STICKY
               }
           
+              @androidx.annotation.RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+              override fun onTimeout(startId: Int, fgsType: Int) {
+                  // Android 15+ limits background dataSync services to six hours
+                  // per 24-hour period. Clear the Steam status before stopping.
+                  try {
+                      ChronixSteamBridgeHolder.instance.stop()
+                  } finally {
+                      releaseCpuWakeLock()
+                      showStopped(this)
+                      stopForeground(STOP_FOREGROUND_REMOVE)
+                      stopSelf(startId)
+                  }
+              }
+
+              override fun onDestroy() {
+                  releaseCpuWakeLock()
+                  super.onDestroy()
+              }
+
+              private fun releaseCpuWakeLock() {
+                  cpuWakeLock?.let { lock ->
+                      if (lock.isHeld) lock.release()
+                  }
+                  cpuWakeLock = null
+              }
+
               override fun onBind(intent: Intent?): IBinder? = null
           }
           ''', encoding='utf-8')
