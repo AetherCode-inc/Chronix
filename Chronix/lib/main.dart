@@ -132,6 +132,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   final Set<String> _activeAppIds = <String>{};
   String? _message;
   bool _messageIsError = false;
+  String? _androidAuthErrorMessage;
   bool _loading = true;
   bool _busy = false;
   bool _emergencyStopInProgress = false;
@@ -677,19 +678,17 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     FocusScope.of(context).unfocus();
     final server = _authBaseUrl.trim();
     if (server.isEmpty) {
-      _setMessage(
-        _tr(
-          'Вход пока не настроен. Разработчику нужно подключить HTTPS-сервис авторизации в GitHub Actions.',
-          'Sign-in is not configured yet. The developer must set up the HTTPS authentication service in GitHub Actions.',
-        ),
-        isError: true,
-      );
+      _setAuthErrorMessage(_tr(
+        'Вход пока не настроен. Разработчику нужно подключить HTTPS-сервис авторизации в GitHub Actions.',
+        'Sign-in is not configured yet. The developer must set up the HTTPS authentication service in GitHub Actions.',
+      ));
       return;
     }
 
     setState(() {
       _busy = true;
       _message = null;
+      _androidAuthErrorMessage = null;
     });
 
     // Steam controls whether Steam Guard is required. Chronix displays this
@@ -741,7 +740,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         _messageIsError = false;
       });
     } catch (error) {
-      _setMessage(_cleanError(error), isError: true);
+      _setAuthErrorMessage(_cleanError(error));
     } finally {
       if (mounted) {
         final navigator = Navigator.of(context, rootNavigator: true);
@@ -756,16 +755,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     final username = _steamUsernameController.text.trim();
     var password = _steamPasswordController.text;
     if (username.isEmpty || password.isEmpty) {
-      _setMessage(
-        _tr('Введи логин и пароль Steam.', 'Enter your Steam username and password.'),
-        isError: true,
-      );
+      _setAuthErrorMessage(_tr('Введи логин и пароль Steam.', 'Enter your Steam username and password.'));
       return;
     }
 
     setState(() {
       _busy = true;
       _message = null;
+      _androidAuthErrorMessage = null;
       _showSteamPassword = false;
     });
 
@@ -849,6 +846,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         _steamId = steamId;
         _presenceReady = false;
         _presenceError = null;
+        _androidAuthErrorMessage = null;
         preparePresenceAfterSignIn = _rememberSteamSession && !Platform.isAndroid;
         _message = Platform.isAndroid
             ? (_rememberSteamSession
@@ -861,7 +859,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       });
     } catch (error) {
       _steamPasswordController.clear();
-      _setMessage(_cleanError(error), isError: true);
+      _setAuthErrorMessage(_cleanError(error));
     } finally {
       authProgress.dispose();
       if (mounted) {
@@ -961,7 +959,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   }
 
   void _showGameSelectionLimitNotice() {
-    if (!mounted) return;
+    if (!mounted || Platform.isAndroid) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger
       ..hideCurrentSnackBar()
@@ -1256,6 +1254,15 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     });
   }
 
+  void _setAuthErrorMessage(String message) {
+    if (!mounted) return;
+    if (Platform.isAndroid) {
+      setState(() => _androidAuthErrorMessage = message);
+    } else {
+      _setMessage(message, isError: true);
+    }
+  }
+
   Future<void> _openDonationPage() async {
     final uri = Uri.parse('https://dalink.to/whygrogu');
     try {
@@ -1480,15 +1487,15 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                 if (_steamId == null) ...[
                   const SizedBox(height: 12),
                   _buildAndroidLoginCard(),
-                  if (_message != null) ...[
+                  if (_androidAuthErrorMessage != null) ...[
                     const SizedBox(height: 12),
-                    _buildMessage(),
+                    _buildMessage(message: _androidAuthErrorMessage!, forceError: true, authError: true),
                   ],
                 ] else ...[
                   _buildAndroidHero(),
-                  if (_message != null) ...[
+                  if (_androidAuthErrorMessage != null) ...[
                     const SizedBox(height: 12),
-                    _buildMessage(),
+                    _buildMessage(message: _androidAuthErrorMessage!, forceError: true, authError: true),
                   ],
                   const SizedBox(height: 14),
                   _buildAndroidAccountCard(),
@@ -1546,14 +1553,6 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
               'Chronix mobile: official Steam sign-in, AppID library management, and selection of up to 32 games.',
             ),
             style: const TextStyle(color: Color(0xFFADB5C7), height: 1.5, fontSize: 13),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            _tr(
-              'Android отправляет выбранные AppID как статус активных игр. Steam может игнорировать этот статус и не гарантирует начисление игрового времени.',
-              'Android submits selected AppIDs as an active-games status. Steam may ignore this status and does not guarantee playtime credit.',
-            ),
-            style: const TextStyle(color: Color(0xFFE0CDA1), height: 1.45, fontSize: 11),
           ),
           const SizedBox(height: 14),
           SizedBox(
@@ -2100,8 +2099,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     );
   }
 
-  Widget _buildMessage() {
-    final color = _messageIsError ? const Color(0xFFFF8C9B) : const Color(0xFF8FE0B6);
+  Widget _buildMessage({
+    String? message,
+    bool forceError = false,
+    bool authError = false,
+  }) {
+    final displayMessage = message ?? _message!;
+    final isError = forceError || _messageIsError;
+    final color = isError ? const Color(0xFFFF8C9B) : const Color(0xFF8FE0B6);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
@@ -2113,18 +2118,24 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(
-            _messageIsError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
+            isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
             color: color,
             size: 19,
           ),
           const SizedBox(width: 9),
-          Expanded(child: Text(_message!, style: TextStyle(color: color, fontSize: 12, height: 1.45))),
+          Expanded(child: Text(displayMessage, style: TextStyle(color: color, fontSize: 12, height: 1.45))),
           IconButton(
             tooltip: _tr('Закрыть сообщение', 'Dismiss message'),
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-            onPressed: () => setState(() => _message = null),
+            onPressed: () => setState(() {
+              if (authError) {
+                _androidAuthErrorMessage = null;
+              } else {
+                _message = null;
+              }
+            }),
             icon: Icon(Icons.close, color: color, size: 16),
           ),
         ],

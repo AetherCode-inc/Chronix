@@ -377,7 +377,9 @@ func (b *SteamBridge) IsLoggedIn() bool {
 }
 
 // SetGamesPlayed sends selected AppIDs through the authenticated Steam connection.
-// Steam does not acknowledge that this status was accepted or credited.
+// Steam does not acknowledge that this status was accepted or credited. Steam's
+// Game Details privacy and per-game Private flags can hide the visible "In Game"
+// state even while playtime is credited; Chronix cannot override those settings.
 func (b *SteamBridge) SetGamesPlayed(appIDsJSON string) string {
 	appIDs, err := parseGameIDs(appIDsJSON)
 	if err != nil {

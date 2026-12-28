@@ -646,7 +646,7 @@ jobs:
           
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   // Promote the service immediately; never wait for the Steam login first.
-                  startForegroundCompat(buildNotification("Запускаем фоновую сессию Steam"))
+                  startForegroundCompat(buildNotification("Chronix работает в фоне"))
           
                   if (intent != null) {
                       val username = intent.getStringExtra("username")
@@ -708,8 +708,14 @@ jobs:
               }
           
               private fun updateNotification(message: String) {
-                  val manager = getSystemService(NotificationManager::class.java)
-                  manager.notify(RUNNING_ID, buildNotification(message))
+
+          
+                  // Keep one stable Android foreground notification. Connection-state
+
+          
+                  // details are deliberately not surfaced as user-facing status messages.
+
+          
               }
           
               private fun startMonitor() {

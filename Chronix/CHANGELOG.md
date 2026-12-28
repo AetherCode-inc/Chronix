@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.50 Beta — Android message cleanup (2026-12-28)
+
+- Keep Android's existing layout and controls unchanged.
+- Remove transient success, progress, game-status, connection, stop, and limit messages from the Android screen.
+- Keep one visible error message for Steam authorization failures, including incomplete credentials and rejected Steam Guard/login attempts.
+- Replace changing Android foreground notification text with one stable “Chronix работает в фоне” notification while the service is active.
+- Preserve the optional system notification when the user explicitly enables “Notify when activity stops”.
+- Keep the Steam presence protocol unchanged: the client continues to submit selected AppIDs and publish Online persona.
+- Document that Steam's Game Details privacy and per-game Private setting control whether other users can see the “In Game” status.
+- Steam does not provide Chronix with confirmation that playtime was credited.
+
+
 ## v0.40 Beta — Persistent Android Steam session (2026-12-28)
 
 - Keep the existing Flutter interface and Start/Stop workflow unchanged.
