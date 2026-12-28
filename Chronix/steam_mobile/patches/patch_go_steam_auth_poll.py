@@ -29,6 +29,9 @@ def main() -> int:
     if not source.is_file():
         raise SystemExit(f"go-steam auth source was not found: {source}")
 
+    # Go's module cache marks downloaded sources read-only; the copied source
+    # may preserve those mode bits, so explicitly make this one file writable.
+    source.chmod(source.stat().st_mode | 0o200)
     content = source.read_text(encoding="utf-8")
     old = "maxPollAttempts           = 10"
     new = "maxPollAttempts           = 480"
