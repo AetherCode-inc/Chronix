@@ -1144,6 +1144,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       'Сервис авторизации Steam временно недоступен.': 'Steam authentication is temporarily unavailable.',
       'Steam требует подтверждение Steam Guard.': 'Steam requires Steam Guard verification.',
       'Время ожидания Steam истекло. Попробуй войти ещё раз.': 'Steam sign-in timed out. Please try again.',
+      'Steam не вернул токен после подтверждения за 8 минут. Проверь запрос «Chronix Android» в Steam Mobile и повтори вход.': 'Steam did not return a session token within 8 minutes after approval. Check the “Chronix Android” request in Steam Mobile and try again.',
+      'Время ожидания Steam Guard истекло за 8 минут. Подтверди запрос «Chronix Android» в Steam Mobile сразу после входа и повтори попытку.': 'Steam Guard timed out after 8 minutes. Approve the “Chronix Android” request in Steam Mobile right after signing in, then try again.',
       'Не удалось войти в Steam. Проверь подключение, логин, пароль и подтверждение Steam Guard.': 'Could not sign in to Steam. Check your connection, username, password and Steam Guard approval.',
       'Не найден компонент steam-auth. Скачай полный архив Chronix и распакуй всю папку, не только chronix.exe.': 'The steam-auth component was not found. Extract the complete Chronix folder, not only chronix.exe.',
     };
@@ -1588,7 +1590,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                 ),
                 Expanded(
                   child: Text(
-                    _tr('Запомнить сессию на этом устройстве', 'Remember this session on this device'),
+                    _tr('Запомнить сессию на этом устройстве (обязательно для накрутки)', 'Remember this session on this device (required for farming)'),
                     style: const TextStyle(fontSize: 12, color: Color(0xFFC5CCDA)),
                   ),
                 ),
@@ -2001,7 +2003,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                 ),
                 Expanded(
                   child: Text(
-                    _tr('Запомнить сессию на этом устройстве', 'Remember this session on this device'),
+                    _tr('Запомнить сессию на этом устройстве (обязательно для накрутки)', 'Remember this session on this device (required for farming)'),
                     style: const TextStyle(fontSize: 12, color: Color(0xFFC5CCDA)),
                   ),
                 ),

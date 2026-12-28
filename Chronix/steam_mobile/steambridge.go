@@ -188,7 +188,7 @@ func (b *SteamBridge) run(
 
 	b.emit(map[string]any{
 		"type": "status",
-		"message": "Подключаемся к Steam…",
+		"message": "Токен получен. Подключаемся к аккаунту Steam…",
 	})
 	if _, err := client.ConnectContext(ctx); err != nil {
 		b.emit(map[string]any{
@@ -235,9 +235,18 @@ func (b *SteamBridge) run(
 						b.loggedIn = true
 					}
 					b.mu.Unlock()
-					steamID := value.ClientSteamId.ToUint64()
+					// The CM response header carries the authenticated SteamID.
+					// ClientSteamId is the ID supplied by the client in the request.
+					steamID := client.SteamId().ToUint64()
 					if steamID == 0 {
-						steamID = client.SteamId().ToUint64()
+						steamID = value.ClientSteamId.ToUint64()
+					}
+					if steamID == 0 {
+						b.emit(map[string]any{
+							"type": "error",
+							"message": "Steam принял соединение, но не вернул SteamID аккаунта. Повтори вход.",
+						})
+						return
 					}
 					b.emit(map[string]any{
 						"type": "authenticated",
@@ -247,7 +256,7 @@ func (b *SteamBridge) run(
 			case *steam.LogOnFailedEvent:
 				b.emit(map[string]any{
 					"type": "error",
-					"message": fmt.Sprintf("Steam отклонил вход (%v). Проверь логин, пароль и подтверждение Steam Guard.", value.Result),
+					"message": fmt.Sprintf("Steam отклонил вход после получения токена (EResult %v). Повтори вход; при повторе сохрани этот код ошибки.", value.Result),
 				})
 				return
 			case *steam.SteamFailureEvent:
@@ -417,10 +426,13 @@ func friendlyAuthError(err error) string {
 		case steam.AuthSessionStateDeviceCode:
 			return "Steam ожидает код Steam Guard из мобильного приложения."
 		case steam.AuthSessionStateManualConfirmation:
-			return "Steam ожидает подтверждение входа в приложении Steam Mobile. Повтори попытку и подтверди запрос."
+			return "Steam не вернул токен после подтверждения за 8 минут. Проверь запрос «Chronix Android» в Steam Mobile и повтори вход."
 		case steam.AuthSessionStateTimeout:
-			return "Время подтверждения Steam Guard истекло. Повтори попытку."
+			return "Время ожидания Steam Guard истекло за 8 минут. Подтверди запрос «Chronix Android» в Steam Mobile сразу после входа и повтори попытку."
 		case steam.AuthSessionStateCanceled:
+			if errors.Is(err, context.DeadlineExceeded) {
+				return "Steam не вернул токен после подтверждения за 8 минут. Проверь запрос «Chronix Android» в Steam Mobile и повтори вход."
+			}
 			return "Вход в Steam был отменён."
 		case steam.AuthSessionStateAgreement:
 			return "Steam требует принять дополнительное соглашение. Заверши действие в Steam и повтори вход."
