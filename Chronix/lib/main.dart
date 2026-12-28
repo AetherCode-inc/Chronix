@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -667,6 +668,45 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     );
   }
 
+  Future<void> _showUserAgreement() async {
+    final asset = _isEnglish
+        ? 'assets/legal/eula_en.txt'
+        : 'assets/legal/eula_ru.txt';
+    final agreement = await rootBundle.loadString(asset);
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF171B2A),
+        title: Text(_tr('Пользовательское соглашение', 'End User License Agreement')),
+        content: SizedBox(
+          width: 680,
+          height: MediaQuery.of(dialogContext).size.height * 0.66,
+          child: Scrollbar(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(right: 10),
+              child: SelectableText(
+                agreement,
+                style: const TextStyle(
+                  color: Color(0xFFC5CCDA),
+                  fontSize: 12,
+                  height: 1.55,
+                ),
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(_tr('Закрыть', 'Close')),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _setLanguage(String language) async {
     if (language != 'ru' && language != 'en') return;
     setState(() => _language = language);
@@ -1003,7 +1043,52 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     });
     await _saveGames();
     await _persistSelectedGames();
+    unawaited(_fetchSteamGameName(appId));
     if (!canSelectImmediately) _showGameSelectionLimitNotice();
+  }
+
+  Future<void> _fetchSteamGameName(String appId) async {
+    try {
+      final uri = Uri.https(
+        'store.steampowered.com',
+        '/api/appdetails',
+        {'appids': appId, 'l': _isEnglish ? 'english' : 'russian'},
+      );
+      final response = await http.get(
+        uri,
+        headers: const {'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) return;
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) return;
+      final app = decoded[appId];
+      if (app is! Map || app['success'] != true) return;
+      final data = app['data'];
+      if (data is! Map) return;
+      final rawName = data['name'];
+      if (rawName is! String) return;
+      final steamName = rawName.trim();
+      if (steamName.isEmpty || !mounted) return;
+
+      final index = _games.indexWhere((entry) => entry.appId == appId);
+      if (index < 0) return;
+      final current = _games[index];
+      if (current.steamName == steamName) return;
+
+      setState(() {
+        _games = _games.map((entry) => entry.appId == appId
+            ? GameEntry(
+                appId: entry.appId,
+                steamName: steamName,
+                customName: entry.customName,
+              )
+            : entry).toList();
+      });
+      await _saveGames();
+    } catch (_) {
+      // Name lookup is optional. Keep the saved AppID if Steam Store is unavailable.
+    }
   }
 
   Future<void> _removeGame(String appId) async {
@@ -1078,9 +1163,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         if (!wasAlreadyActive) _beginStatsSession();
         await _persistActiveGames();
       }
-      await _ensurePresenceConnected();
-      await _presence.setGames(combined);
       if (!Platform.isAndroid) {
+        await _ensurePresenceConnected();
+        await _presence.setGames(combined);
         _activeAppIds
           ..clear()
           ..addAll(combined);
@@ -1124,16 +1209,15 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
           'Enable “Remember this session on this device” and sign in again.',
         ));
       }
-      if (Platform.isAndroid) {
-        // Reconnect from the remembered refresh token if Android dropped the
-        // background CM session while the app was suspended.
-        await _ensurePresenceConnected();
-      }
       final stoppedCount = _activeAppIds.length;
-      // Sending an empty list clears the reported AppIDs without looking for
-      // installed game files.
-      await _presence.setGames(const <String>[]);
-      await _finishStatsSession(notify: true);
+      if (Platform.isAndroid) {
+        // The native service owns the Android bridge and clears its active list
+        // as part of the stop request, even if Steam is temporarily disconnected.
+        await _finishStatsSession(notify: true);
+      } else {
+        await _presence.setGames(const <String>[]);
+        await _finishStatsSession(notify: true);
+      }
       _activeAppIds.clear();
       await _persistActiveGames();
       _setMessage(
@@ -1238,7 +1322,11 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     final trimmed = result.trim();
     setState(() {
       _games = _games.map((entry) => entry.appId == game.appId
-          ? GameEntry(appId: entry.appId, customName: trimmed.isEmpty ? null : trimmed)
+          ? GameEntry(
+              appId: entry.appId,
+              steamName: entry.steamName,
+              customName: trimmed.isEmpty ? null : trimmed,
+            )
           : entry).toList();
       _message = _tr('Название игры обновлено.', 'Game name updated.');
       _messageIsError = false;
@@ -1827,6 +1915,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                 ),
               ),
             ],
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton.icon(
+                onPressed: _showUserAgreement,
+                icon: const Icon(Icons.description_outlined, size: 17),
+                label: Text(_tr('Пользовательское соглашение', 'End User License Agreement')),
+              ),
+            ),
           ],
         ),
       ),
@@ -2284,6 +2380,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                 style: const TextStyle(color: Color(0xFF7E879C), fontSize: 10.5, height: 1.4),
               ),
             ],
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton.icon(
+                onPressed: _showUserAgreement,
+                icon: const Icon(Icons.description_outlined, size: 17),
+                label: Text(_tr('Пользовательское соглашение', 'End User License Agreement')),
+              ),
+            ),
           ],
         ),
       ),

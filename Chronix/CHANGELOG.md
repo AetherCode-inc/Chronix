@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.60 Beta — Steam session lock handling, local game names and agreement (2026-12-28)
+
+- Add Russian and English End User License Agreements accessible at the bottom of both Windows and Android sign-in cards.
+- Rewrite the agreement to describe the actual authentication/data flows and local-only game-library storage; remove any claim that VAC or account restrictions cannot occur.
+- Fetch public Steam Store game names by AppID after a game is added. Store the returned title locally; custom display names continue to override it.
+- Track Steam's PlayingSessionState / PlayingBlocked callback on Android and Windows. Do not send ClientGamesPlayed while another Steam client owns the playing session; retain the complete selected AppID set and resume it when Steam reports the session is free.
+- Make the Android foreground service the sole owner of Android game-status submission, avoiding duplicate status sends from Flutter.
+- Show a stable foreground notification with elapsed Chronix background-session duration and correct Russian hour grammar; checkpoint elapsed time and avoid counting time across device reboots.
+- Keep the existing game list and selection local to each device. There is still no cross-device library sync.
+- All selected AppIDs continue to be submitted together in one ClientGamesPlayed message; Steam does not provide confirmation that every AppID received playtime credit.
+
+
 ## v0.50 Beta — Android message cleanup (2026-12-28)
 
 - Keep Android's existing layout and controls unchanged.

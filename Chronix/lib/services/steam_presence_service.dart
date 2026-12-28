@@ -180,7 +180,7 @@ class SteamPresenceService {
     if (requestId is int) {
       final pending = _pendingRequests[requestId];
       if (pending != null && !pending.isCompleted) {
-        if (status == 'games_sent') {
+        if (status == 'games_sent' || status == 'games_waiting') {
           pending.complete();
         } else if (status == 'error') {
           pending.completeError(StateError(data['message'] as String? ?? 'Steam rejected the game list.'));

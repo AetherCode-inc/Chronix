@@ -1,18 +1,19 @@
 # Chronix — Steam Account and Game Library Companion
 
-Chronix includes a Windows desktop app and an Android companion. The Android app supports Steam sign-in through the official browser flow (when the OpenID service is configured), securely remembers the verified session on the device, and manages a local Steam AppID library with a 32-game selection limit. The current Android companion does not send simulated game-presence or playtime activity.
+Chronix includes Windows and Android clients. Both can sign in with Steam credentials using a local SteamKit2/Go Steam client and submit selected AppIDs together through Steam's ClientGamesPlayed message. An optional Steam OpenID website flow is also available when the authentication service is configured. The AppID library and display names are local to each installation and are not synchronized between devices. Steam may reject, delay, or hide the reported status; playtime credit is not confirmed by the protocol.
 
 ## What the app does
 
 - Offers two separate Steam sign-in methods: **Sign in with username** inside Chronix, or **Sign in through Steam** using the official Steam OpenID page in the system browser.
-- The in-app username flow uses the third-party SteamKit2 library in a separate local Windows helper process. SteamKit2 obtains Steam's RSA password key and encrypts the password before submitting the authentication request to Steam. The password is sent to Steam, not to the Chronix developer backend, and Chronix does not log or persist it.
+- The in-app username flow uses a local Steam authentication component: SteamKit2 on Windows and the Go Steam bridge on Android. Each obtains Steam's RSA public key and encrypts the password before submitting the authentication request directly to Steam. The password is not sent to the Chronix OpenID backend and is not saved as a remembered credential.
 - Before any local helper command is run, Chronix computes the helper EXE's SHA-256 and compares it with the expected hash embedded in the Flutter application at build time. If the helper is missing, unpinned, or changed, Chronix refuses to execute it and blocks credential entry/session access.
 - Handles Steam Guard email/device codes and mobile-app confirmation when Steam requests them. If Steam does not request additional confirmation, the login completes without a Guard prompt.
 - Offers **Remember this session on this device** for username/password sign-in. The option is off by default and must be explicitly selected. When selected, the Steam refresh token and GuardData are protected with Windows DPAPI and stored in `steam-auth/steam-session.bin`; the password itself is never saved.
 - The browser/OpenID method stores its Chronix API session token in `steam-auth/openid-session.bin`, also protected by Windows DPAPI and checked for JWT expiry. Signing in with one method replaces the remembered session from the other method.
 - Both session files live inside the portable Chronix folder, so deleting that folder removes the remembered sessions. DPAPI (`CurrentUser`) protects their contents so another ordinary Windows user account cannot decrypt them. This does not protect against malware or another attacker already running as the same Windows user, or an administrator. On startup, Chronix checks the Steam refresh token with Steam; a definite rejection clears it, while a temporary network failure keeps the protected file for another attempt. The OpenID JWT expiry is checked locally. Signing out through Chronix removes both files.
-- Stores non-sensitive UI preferences and the AppID library using local application preferences.
-- Saves a local list of AppIDs with optional custom names. Click rows to select multiple games at once; the selection is persisted.
+- Stores the AppID library, custom names, selected-game set, language and statistics locally on the device.
+- Steam Store public app details are queried by AppID to populate a game's default display name. Custom names entered by the user take precedence.
+- The library is not uploaded to the Chronix authentication service and is not synchronized across devices. Signing out of Steam does not remove the local library.
 - **Start all** sends the selected AppIDs in one Steam `ClientGamesPlayed` status message. If no rows are selected, the whole library is sent.
 - **Stop all** sends an empty `ClientGamesPlayed` list. There is no per-game Start/Stop button.
 - Does not inspect installed game manifests, start local game executables, or open Steam installation dialogs.
@@ -23,15 +24,16 @@ Chronix does not launch `steam://run/<AppID>`, start game executables, or instal
 
 ## Android companion
 
-The Android companion is designed for phones and tablets:
+The Android client supports direct Steam username/password sign-in with Steam Guard, plus the optional official Steam OpenID browser flow. The native foreground service owns the Go Steam bridge, stores the remembered refresh token using Android Keystore-backed encryption, and continues monitoring the Steam session while the Flutter UI is closed.
 
-- Steam identity is verified by opening the official Steam OpenID page in the system browser. Chronix never asks for the Steam password in the Android app.
-- The returned Chronix session token and SteamID are kept in Android secure storage backed by the Android Keystore.
-- The AppID library, custom game names, and selected-game set are stored locally. The UI enforces a maximum of 32 selected games.
-- The library remains usable without signing in; Steam sign-in is optional for associating the verified account.
-- This companion does not send a simulated `ClientGamesPlayed` status and does not automate or falsify playtime.
+- The active AppID list is stored by the native service and restored when the Activity is reopened.
+- Selected AppIDs are submitted together in a single ClientGamesPlayed message (up to 32).
+- The service checks Steam's PlayingSessionState. If another client blocks the playing session, it waits without sending another status packet and resubmits the complete list when Steam reports that the session is free.
+- The notification reports Chronix's elapsed background-session duration. This is not Steam-confirmed playtime.
+- Game metadata names are looked up using Steam Store App Details and cached locally. Custom names override Steam's title.
+- The local game library is retained after signing out, but it does not sync to another device.
 
-The Android login button is enabled when the GitHub Actions variable `CHRONIX_AUTH_BASE_URL` contains the HTTPS URL of the deployed OpenID service. If the variable is blank, local library management still works, but Steam sign-in is unavailable.
+The OpenID browser method is enabled when `CHRONIX_AUTH_BASE_URL` is configured with the deployed HTTPS authentication service. Direct username sign-in works independently of that service.
 
 ### Download Android
 
@@ -167,4 +169,4 @@ Chronix is free to use. If you would like to support development, use the in-app
 - Game installation is not required: Chronix never launches `steam://run/<AppID>` or checks local game manifests/processes.
 - The UI reports that a list was sent; it cannot verify Steam accepted the status or recorded playtime.
 
-Background presence currently requires **Sign in with username** and the **Remember this session on this device** option, because the helper needs the locally DPAPI-protected Steam refresh token. Browser OpenID confirms identity but does not provide the Steam CM token required for this feature. The helper remains connected while Chronix is open; closing Chronix sends an empty game list and disconnects. Steam may limit concurrent playing sessions, so using the same account in another Steam client session can interrupt presence reporting.
+Background presence currently requires **Sign in with username** and the **Remember this session on this device** option, because the helper needs the locally DPAPI-protected Steam refresh token. Browser OpenID confirms identity but does not provide the Steam CM token required for this feature. The Windows SteamKit2 helper remains connected for the active Chronix session. Steam may temporarily block a second client from announcing gameplay; Chronix now observes PlayingSessionState and waits before resubmitting the selected list. Steam still does not acknowledge the status or confirm playtime credit.

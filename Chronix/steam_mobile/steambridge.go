@@ -24,8 +24,10 @@ type SteamBridge struct {
 	cancel      context.CancelFunc
 	events      chan string
 	guardReplies chan string
-	active      bool
-	loggedIn    bool
+	active         bool
+	loggedIn       bool
+	playingBlocked         bool
+	playingRefreshRequired bool
 }
 
 // NewSteamBridge creates a bridge for one active Android Steam session.
@@ -77,6 +79,8 @@ func (b *SteamBridge) start(username, password, refreshToken string, rememberSes
 	b.guardReplies = make(chan string, 1)
 	b.active = true
 	b.loggedIn = false
+	b.playingBlocked = false
+	b.playingRefreshRequired = false
 	b.drainEventsLocked()
 	b.mu.Unlock()
 
@@ -292,6 +296,21 @@ func (b *SteamBridge) run(
 					"message": fmt.Sprintf("Steam завершил сессию (%v).", value.Result),
 				})
 				return
+			case *steam.PlayingSessionStateEvent:
+				b.mu.Lock()
+				if b.client == client {
+					wasBlocked := b.playingBlocked
+					b.playingBlocked = value.PlayingBlocked
+					if wasBlocked && !value.PlayingBlocked {
+						b.playingRefreshRequired = true
+					}
+				}
+				b.mu.Unlock()
+				b.emit(map[string]any{
+					"type": "playing_session",
+					"blocked": value.PlayingBlocked,
+					"playingApp": value.PlayingApp,
+				})
 			}
 		}
 	}
@@ -376,6 +395,24 @@ func (b *SteamBridge) IsLoggedIn() bool {
 	return b.loggedIn
 }
 
+// IsPlayingBlocked reports when another Steam client currently owns the account's
+// right to announce a playing session. Chronix waits for the matching unblock event.
+func (b *SteamBridge) IsPlayingBlocked() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.playingBlocked
+}
+
+// ConsumePlayingSessionRefresh reports and clears a blocked-to-unblocked transition.
+// The Android service uses it so a brief Steam lock is not missed between polls.
+func (b *SteamBridge) ConsumePlayingSessionRefresh() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	required := b.playingRefreshRequired
+	b.playingRefreshRequired = false
+	return required
+}
+
 // SetGamesPlayed sends selected AppIDs through the authenticated Steam connection.
 // Steam does not acknowledge that this status was accepted or credited. Steam's
 // Game Details privacy and per-game Private flags can hide the visible "In Game"
@@ -389,10 +426,14 @@ func (b *SteamBridge) SetGamesPlayed(appIDsJSON string) string {
 	b.mu.Lock()
 	client := b.client
 	loggedIn := b.loggedIn
+	playingBlocked := b.playingBlocked
 	b.mu.Unlock()
 
 	if client == nil || !loggedIn || !client.Connected() {
 		return "Нет активного соединения со Steam. Повтори вход и попробуй снова."
+	}
+	if playingBlocked {
+		return "Игровая сессия Steam занята другим клиентом. Chronix возобновит отправку списка, когда Steam освободит сессию."
 	}
 
 	client.GC.SetGamesPlayed(appIDs...)
@@ -424,14 +465,17 @@ func (b *SteamBridge) Stop() {
 	cancel := b.cancel
 	client := b.client
 	wasLoggedIn := b.loggedIn
+	playingBlocked := b.playingBlocked
 	b.active = false
 	b.loggedIn = false
+	b.playingBlocked = false
+	b.playingRefreshRequired = false
 	b.guardReplies = nil
 	b.mu.Unlock()
 
 	// Submit an empty list while the authenticated connection is still open.
 	// This is best-effort; Steam does not return a confirmation for this message.
-	if client != nil && wasLoggedIn && client.Connected() {
+	if client != nil && wasLoggedIn && !playingBlocked && client.Connected() {
 		client.GC.SetGamesPlayed()
 		time.Sleep(250 * time.Millisecond)
 	}

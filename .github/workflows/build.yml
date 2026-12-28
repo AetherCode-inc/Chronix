@@ -324,6 +324,8 @@ jobs:
           (package_dir / 'ChronixSteamSessionStore.kt').write_text(r'''package com.chronix.chronix
           
           import android.content.Context
+          import android.os.SystemClock
+          import android.provider.Settings
           import android.security.keystore.KeyGenParameterSpec
           import android.security.keystore.KeyProperties
           import android.util.Base64
@@ -350,6 +352,9 @@ jobs:
               private const val USERNAME = "username"
               private const val TOKEN = "refresh_token_enc"
               private const val APP_IDS = "active_app_ids"
+              private const val ELAPSED_BASE_MS = "elapsed_base_ms"
+              private const val SEGMENT_START_ELAPSED_MS = "segment_start_elapsed_ms"
+              private const val BOOT_COUNT = "boot_count"
           
               @Synchronized
               private fun secretKey(): SecretKey {
@@ -372,6 +377,12 @@ jobs:
                   return generator.generateKey()
               }
           
+              private fun bootCount(context: Context): Int = try {
+                  Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+              } catch (_: Exception) {
+                  -1
+              }
+          
               private fun parseAppIds(encoded: String): List<String> {
                   val json = JSONArray(encoded)
                   val ids = LinkedHashSet<String>()
@@ -385,10 +396,55 @@ jobs:
               }
           
               @Synchronized
+              private fun ensureElapsedClock(context: Context, preferences: android.content.SharedPreferences) {
+                  val now = SystemClock.elapsedRealtime()
+                  val currentBoot = bootCount(context)
+                  val savedBoot = preferences.getInt(BOOT_COUNT, Int.MIN_VALUE)
+                  val savedStart = preferences.getLong(SEGMENT_START_ELAPSED_MS, -1L)
+                  if (savedStart < 0L || savedBoot != currentBoot || now < savedStart) {
+                      preferences.edit()
+                          .putLong(SEGMENT_START_ELAPSED_MS, now)
+                          .putInt(BOOT_COUNT, currentBoot)
+                          .commit()
+                  }
+              }
+          
+              @Synchronized
+              fun elapsedMs(context: Context): Long {
+                  val appContext = context.applicationContext
+                  val preferences = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  ensureElapsedClock(appContext, preferences)
+                  val base = preferences.getLong(ELAPSED_BASE_MS, 0L).coerceAtLeast(0L)
+                  val segmentStart = preferences.getLong(SEGMENT_START_ELAPSED_MS, SystemClock.elapsedRealtime())
+                  val segment = (SystemClock.elapsedRealtime() - segmentStart).coerceAtLeast(0L)
+                  return base + segment
+              }
+          
+              @Synchronized
+              fun checkpointElapsed(context: Context): Long {
+                  val appContext = context.applicationContext
+                  val preferences = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  val total = elapsedMs(appContext)
+                  preferences.edit()
+                      .putLong(ELAPSED_BASE_MS, total)
+                      .putLong(SEGMENT_START_ELAPSED_MS, SystemClock.elapsedRealtime())
+                      .putInt(BOOT_COUNT, bootCount(appContext))
+                      .commit()
+                  return total
+              }
+          
+              @Synchronized
               fun save(context: Context, username: String, refreshToken: String, appIdsJson: String): Boolean {
                   if (username.isBlank() || refreshToken.isBlank()) return false
                   return try {
                       val ids = parseAppIds(appIdsJson)
+                      val appContext = context.applicationContext
+                      val preferences = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                      val idsJson = JSONArray(ids).toString()
+                      val sameSession = preferences.getString(USERNAME, null) == username &&
+                          preferences.getString(APP_IDS, null) == idsJson &&
+                          preferences.contains(SEGMENT_START_ELAPSED_MS)
+          
                       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                       cipher.init(Cipher.ENCRYPT_MODE, secretKey())
                       val encrypted = cipher.doFinal(refreshToken.toByteArray(StandardCharsets.UTF_8))
@@ -396,12 +452,20 @@ jobs:
                       val payload = ByteArray(iv.size + encrypted.size)
                       System.arraycopy(iv, 0, payload, 0, iv.size)
                       System.arraycopy(encrypted, 0, payload, iv.size, encrypted.size)
-                      context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                          .edit()
+          
+                      val editor = preferences.edit()
                           .putString(USERNAME, username)
                           .putString(TOKEN, Base64.encodeToString(payload, Base64.NO_WRAP))
-                          .putString(APP_IDS, JSONArray(ids).toString())
-                          .commit()
+                          .putString(APP_IDS, idsJson)
+                      if (!sameSession) {
+                          editor
+                              .putLong(ELAPSED_BASE_MS, 0L)
+                              .putLong(SEGMENT_START_ELAPSED_MS, SystemClock.elapsedRealtime())
+                              .putInt(BOOT_COUNT, bootCount(appContext))
+                      }
+                      val saved = editor.commit()
+                      if (saved && sameSession) ensureElapsedClock(appContext, preferences)
+                      saved
                   } catch (_: Exception) {
                       false
                   }
@@ -409,7 +473,8 @@ jobs:
           
               @Synchronized
               fun load(context: Context): ChronixStoredSession? {
-                  val preferences = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  val appContext = context.applicationContext
+                  val preferences = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                   val username = preferences.getString(USERNAME, null) ?: return null
                   val encoded = preferences.getString(TOKEN, null) ?: return null
                   val appIds = preferences.getString(APP_IDS, null) ?: return null
@@ -421,6 +486,7 @@ jobs:
                       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                       cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
                       val token = String(cipher.doFinal(encrypted), StandardCharsets.UTF_8)
+                      ensureElapsedClock(appContext, preferences)
                       ChronixStoredSession(username, token, parseAppIds(appIds))
                   } catch (_: Exception) {
                       preferences.edit().clear().commit()
@@ -529,6 +595,8 @@ jobs:
                                   }
                                   "isRunning" -> result.success(steamBridge.isRunning())
                                   "isLoggedIn" -> result.success(steamBridge.isLoggedIn())
+                                  "isPlayingBlocked" -> result.success(steamBridge.isPlayingBlocked())
+                                  "consumePlayingSessionRefresh" -> result.success(steamBridge.consumePlayingSessionRefresh())
                                   "setGamesPlayed" -> result.success(steamBridge.setGamesPlayed(
                                       call.argument<String>("appIds") ?: "[]"
                                   ))
@@ -599,6 +667,8 @@ jobs:
               private var statusSubmitted = false
               private var retryDelayMs = 5_000L
               private var nextRetryAtMs = 0L
+              private var lastNotificationText: String? = null
+              private var lastElapsedCheckpointMs = 0L
           
               private val bridge: SteamBridge
                   get() = ChronixSteamBridgeHolder.instance
@@ -646,7 +716,9 @@ jobs:
           
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   // Promote the service immediately; never wait for the Steam login first.
-                  startForegroundCompat(buildNotification("Chronix работает в фоне"))
+                  val initialText = notificationText()
+                  startForegroundCompat(buildNotification(initialText))
+                  lastNotificationText = initialText
           
                   if (intent != null) {
                       val username = intent.getStringExtra("username")
@@ -654,7 +726,7 @@ jobs:
                       val appIds = intent.getStringExtra("appIds")
                       if (!username.isNullOrBlank() && !refreshToken.isNullOrBlank() && !appIds.isNullOrBlank()) {
                           if (!ChronixSteamSessionStore.save(this, username, refreshToken, appIds)) {
-                              updateNotification("Не удалось сохранить фоновую сессию")
+                              updateNotification()
                               stopSelf(startId)
                               return START_NOT_STICKY
                           }
@@ -662,6 +734,7 @@ jobs:
                           wasConnected = false
                           retryDelayMs = 5_000L
                           nextRetryAtMs = 0L
+                          lastNotificationText = null
                       }
                   }
           
@@ -670,6 +743,8 @@ jobs:
                       stopSelf(startId)
                       return START_NOT_STICKY
                   }
+                  lastElapsedCheckpointMs = ChronixSteamSessionStore.elapsedMs(this)
+                  updateNotification()
                   startMonitor()
                   return START_STICKY
               }
@@ -700,22 +775,32 @@ jobs:
                   val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                       Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
                   builder.setSmallIcon(applicationInfo.icon)
-                      .setContentTitle("Chronix работает в фоне")
+                      .setContentTitle("Chronix")
                       .setContentText(message)
                       .setOngoing(true)
                   if (pendingIntent != null) builder.setContentIntent(pendingIntent)
                   return builder.build()
               }
           
-              private fun updateNotification(message: String) {
-
+              private fun notificationText(): String {
+                  val hours = ChronixSteamSessionStore.elapsedMs(this) / 3_600_000L
+                  val lastTwo = (hours % 100L).toInt()
+                  val lastOne = (hours % 10L).toInt()
+                  val noun = when {
+                      lastTwo in 11..14 -> "часов"
+                      lastOne == 1 -> "час"
+                      lastOne in 2..4 -> "часа"
+                      else -> "часов"
+                  }
+                  return "Chronix работает в фоне: $hours $noun"
+              }
           
-                  // Keep one stable Android foreground notification. Connection-state
-
-          
-                  // details are deliberately not surfaced as user-facing status messages.
-
-          
+              private fun updateNotification() {
+                  val text = notificationText()
+                  if (text == lastNotificationText) return
+                  lastNotificationText = text
+                  val manager = getSystemService(NotificationManager::class.java)
+                  manager.notify(RUNNING_ID, buildNotification(text))
               }
           
               private fun startMonitor() {
@@ -738,10 +823,29 @@ jobs:
                       return
                   }
           
+                  val elapsed = ChronixSteamSessionStore.elapsedMs(this)
+                  if (elapsed - lastElapsedCheckpointMs >= 60_000L) {
+                      ChronixSteamSessionStore.checkpointElapsed(this)
+                      lastElapsedCheckpointMs = ChronixSteamSessionStore.elapsedMs(this)
+                  }
+                  updateNotification()
+          
                   val now = System.currentTimeMillis()
                   val connected = try { bridge.isLoggedIn() } catch (_: Exception) { false }
           
                   if (connected) {
+                      if (try { bridge.consumePlayingSessionRefresh() } catch (_: Exception) { false }) {
+                          statusSubmitted = false
+                      }
+                      val blocked = try { bridge.isPlayingBlocked() } catch (_: Exception) { false }
+                      if (blocked) {
+                          // Steam has another active playing session. Keep the requested
+                          // AppID set, but don't send ClientGamesPlayed until it is released.
+                          wasConnected = true
+                          statusSubmitted = false
+                          return
+                      }
+          
                       if (!wasConnected || !statusSubmitted) {
                           val error = try { bridge.setGamesPlayed(session.appIdsJson) } catch (exception: Exception) {
                               exception.message ?: "Не удалось отправить список игр"
@@ -751,11 +855,9 @@ jobs:
                               wasConnected = true
                               retryDelayMs = 5_000L
                               nextRetryAtMs = 0L
-                              updateNotification("Steam подключён · активных игр: " + session.appIds.size)
                           } else {
                               statusSubmitted = false
-                              wasConnected = false
-                              updateNotification("Steam подключён, повторяем отправку статуса")
+                              wasConnected = true
                           }
                       }
                       return
@@ -764,30 +866,16 @@ jobs:
                   if (wasConnected) {
                       wasConnected = false
                       statusSubmitted = false
-                      updateNotification("Соединение со Steam потеряно · переподключение")
                   }
           
                   val running = try { bridge.isRunning() } catch (_: Exception) { false }
-                  if (running) {
-                      updateNotification("Подключаемся к Steam…")
-                      return
-                  }
+                  if (running) return
           
                   if (now < nextRetryAtMs) return
           
-                  val startError = try {
-                      bridge.startWithToken(session.username, session.refreshToken)
-                  } catch (exception: Exception) {
-                      exception.message ?: "Не удалось запустить соединение Steam"
-                  }
+                  bridge.startWithToken(session.username, session.refreshToken)
                   nextRetryAtMs = now + retryDelayMs
                   retryDelayMs = (retryDelayMs * 2L).coerceAtMost(60_000L)
-          
-                  if (startError.isNullOrBlank()) {
-                      updateNotification("Восстанавливаем соединение со Steam…")
-                  } else {
-                      updateNotification("Повторное подключение к Steam через несколько секунд")
-                  }
               }
           
               override fun onDestroy() {
@@ -797,6 +885,9 @@ jobs:
                       if (lock.isHeld) lock.release()
                   }
                   cpuWakeLock = null
+                  if (ChronixSteamSessionStore.load(this) != null) {
+                      ChronixSteamSessionStore.checkpointElapsed(this)
+                  }
                   // Do not stop the Go bridge here. Android can destroy/recreate the
                   // sticky service; the saved session must remain available for recovery.
                   super.onDestroy()

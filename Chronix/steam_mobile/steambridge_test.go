@@ -2,6 +2,7 @@ package steambridge
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -42,5 +43,46 @@ func TestParseGameIDsEnforcesLimit(t *testing.T) {
 	encoded := `["` + strings.Join(ids, `","`) + `"]`
 	if _, err := parseGameIDs(encoded); err == nil {
 		t.Fatal("parseGameIDs accepted more than 32 AppIDs")
+	}
+}
+
+func TestParseGameIDsAccepts32UniqueIDs(t *testing.T) {
+	ids := make([]string, 32)
+	for i := range ids {
+		ids[i] = strconv.Itoa(i + 1)
+	}
+	encoded := `["` + strings.Join(ids, `","`) + `"]`
+
+	parsed, err := parseGameIDs(encoded)
+	if err != nil {
+		t.Fatalf("parseGameIDs returned an error for 32 unique IDs: %v", err)
+	}
+	if len(parsed) != 32 {
+		t.Fatalf("parseGameIDs returned %d IDs, want 32", len(parsed))
+	}
+}
+
+func TestPlayingSessionRefreshIsConsumedOnce(t *testing.T) {
+	bridge := NewSteamBridge()
+	bridge.mu.Lock()
+	bridge.playingBlocked = true
+	bridge.playingRefreshRequired = true
+	bridge.mu.Unlock()
+
+	if !bridge.IsPlayingBlocked() {
+		t.Fatal("IsPlayingBlocked() = false, want true")
+	}
+	if !bridge.ConsumePlayingSessionRefresh() {
+		t.Fatal("ConsumePlayingSessionRefresh() = false, want true on first call")
+	}
+	if bridge.ConsumePlayingSessionRefresh() {
+		t.Fatal("ConsumePlayingSessionRefresh() = true after the flag was consumed")
+	}
+
+	bridge.mu.Lock()
+	bridge.playingBlocked = false
+	bridge.mu.Unlock()
+	if bridge.IsPlayingBlocked() {
+		t.Fatal("IsPlayingBlocked() = true after session was unblocked")
 	}
 }

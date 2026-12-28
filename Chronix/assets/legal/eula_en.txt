@@ -1,0 +1,82 @@
+CHRONIX END USER LICENSE AGREEMENT
+Revision date: 28 December 2026
+Project maintainer: AetherCode team / AetherCode-inc
+Official repository: https://github.com/AetherCode-inc/Chronix
+
+IMPORTANT: Read Section 5 before using Steam presence features.
+
+1. GENERAL
+
+1.1. This agreement governs the use of Chronix for Windows and Android (the “Application”).
+
+1.2. By installing, launching, or using the Application, you acknowledge that you have read these terms. Do not use the Application if you do not agree.
+
+1.3. Chronix is provided free of charge. Its source code is published in the project repository. For files distributed under the MIT License, the rights and conditions are governed by the repository's LICENSE file. This agreement does not revoke or narrow rights expressly granted by that license.
+
+2. NO AFFILIATION WITH VALVE OR STEAM
+
+2.1. Chronix is an unofficial third-party project. It is not developed, endorsed, affiliated with, or supported by Valve Corporation.
+
+2.2. Steam, Valve, and related trademarks belong to their respective owners.
+
+2.3. Chronix is not part of Steam and does not provide an official Steam feature for changing or crediting playtime.
+
+3. APPLICATION FEATURES AND LIMITATIONS
+
+3.1. The Application lets users maintain a local list of Steam AppIDs, select multiple entries, and submit selected AppIDs to Steam through a ClientGamesPlayed game-status message.
+
+3.2. Chronix does not launch game executables and cannot confirm that Steam accepted a request, displayed a game to friends, or credited playtime. Sending a request is not confirmation of the result.
+
+3.3. Game names may be requested from the public Steam Store API by AppID. Retrieved names and user-entered custom names are stored locally on the device.
+
+3.4. The game list, selected AppIDs, custom names, language, and Chronix statistics are stored locally. The current version does not synchronize the library between devices. Signing out of Steam does not by itself delete the local library; installing the Application on another device does not automatically transfer it.
+
+3.5. The Application depends on network availability, Steam service behaviour, account state, privacy settings, and Android/Windows restrictions. Steam interfaces and network behaviour may change without notice.
+
+4. ACCOUNT AND DATA SECURITY
+
+4.1. You are responsible for your Steam account, devices, passwords, and session tokens. Do not share them with third parties.
+
+4.2. With username sign-in, the password is handled by the local Application component, encrypted using Steam's authentication mechanism, and sent directly to Steam. This sign-in flow is not intended to send your Steam password to a Chronix server.
+
+4.3. When session remembering is enabled, required tokens are stored on the device using protected operating-system storage (including Android Keystore on Android and Windows DPAPI on Windows). Protecting the device against malware, administrator access, and other compromise remains your responsibility.
+
+4.4. Website sign-in uses Steam OpenID. The Chronix authentication service receives the verified SteamID64 and technical request data needed to complete sign-in and prevent abuse (for example, an IP address). Your Steam password is not sent to that service through OpenID. Temporary server-side data is used for pending sign-in requests; your AppID library and custom game names are not sent to the authentication service.
+
+4.5. Game-name lookup is performed by the device directly against store.steampowered.com. The request includes the AppID for which public information is requested.
+
+5. STEAM RULES AND RISKS
+
+5.1. Before using the Application, you must review the current Steam documents and the rules of the relevant games and publishers:
+https://store.steampowered.com/subscriber_agreement/
+
+5.2. Section 4.C of Valve's current Steam Subscriber Agreement prohibits automation used to fake gameplay statistics, including playtime. Using Chronix to automatically simulate playtime may conflict with that agreement. The developer does not represent that Valve permits this use.
+
+5.3. Valve alone decides how to process such requests and enforce its rules. Steam may ignore the status, disconnect a session, restrict features, or suspend or terminate access to an account or subscription. No guarantee can be made that VAC bans, other sanctions, or restrictions will not occur.
+
+5.4. Do not use the Application to bypass anti-cheat systems, interfere with game processes, defraud or deceive other users, or violate applicable law. Do not use it with games where third-party automation may trigger anti-cheat or publisher sanctions.
+
+6. LICENSE AND MODIFIED BUILDS
+
+6.1. Rights in the source code are provided under the license specified in the repository's LICENSE file. When copying or distributing files under the MIT License, retain the copyright notice and license text.
+
+6.2. Do not present modified builds as official AetherCode releases. When distributing a modified version, clearly identify the changes and do not imply that the Chronix team has reviewed or endorsed it.
+
+7. DISCLAIMER AND LIMITATION OF LIABILITY
+
+7.1. The Application is provided “AS IS” and “AS AVAILABLE”. The developer does not warrant uninterrupted operation, compatibility with every device, acceptance of Steam requests, display of a status, or crediting of playtime.
+
+7.2. To the maximum extent permitted by applicable law, the developer is not liable for indirect loss, data loss, Steam restrictions, bans, or actions taken by Valve or game publishers, or for consequences of using third-party software. Nothing in this agreement excludes liability that cannot legally be excluded.
+
+8. UPDATES AND END OF SUPPORT
+
+8.1. The developer may change the Application, publish updates, end support, or remove releases. Updates may change features, compatibility, and data handling.
+
+8.2. New revisions of this agreement are published in the official repository. By continuing to use an updated version after a revision is published, you accept the revised terms. Stop using the Application if you do not agree.
+
+9. CONTACT
+
+Questions about the Application or this agreement may be submitted through GitHub Issues:
+https://github.com/AetherCode-inc/Chronix/issues
+
+This agreement is an informational user document, not legal advice. Consult a qualified lawyer regarding the legality of a particular Steam use case and applicable law.

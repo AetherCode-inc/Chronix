@@ -434,10 +434,54 @@ internal static class Program
         var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var loggedOn = new TaskCompletionSource<SteamUser.LoggedOnCallback>(TaskCreationOptions.RunContinuationsAsynchronously);
         var accountInfoReceived = new TaskCompletionSource<SteamUser.AccountInfoCallback>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gamesLock = new object();
+        var activeAppIds = new SortedSet<uint>();
+        var playingBlocked = false;
         var closing = false;
+
+        void SendGamesPlayed(uint[] ids, int requestId, string status)
+        {
+            var gamesPlayed = new ClientMsgProtobuf<CMsgClientGamesPlayed>(
+                EMsg.ClientGamesPlayed);
+            foreach (var appId in ids)
+            {
+                gamesPlayed.Body.games_played.Add(new CMsgClientGamesPlayed.GamePlayed
+                {
+                    game_id = new GameID(appId),
+                });
+            }
+
+            client.Send(gamesPlayed);
+            Emit(new { status, requestId, appIds = ids });
+        }
 
         callbacks.Subscribe<SteamClient.ConnectedCallback>(_ => connected.TrySetResult(true));
         callbacks.Subscribe<SteamUser.AccountInfoCallback>(callback => accountInfoReceived.TrySetResult(callback));
+        callbacks.Subscribe<SteamUser.PlayingSessionStateCallback>(callback =>
+        {
+            uint[] resumeIds;
+            lock (gamesLock)
+            {
+                var wasBlocked = playingBlocked;
+                playingBlocked = callback.PlayingBlocked;
+                resumeIds = wasBlocked && !playingBlocked ? activeAppIds.ToArray() : Array.Empty<uint>();
+            }
+
+            // Steam sends this callback when another client acquires or releases
+            // the account's playing session. Never send ClientGamesPlayed while
+            // blocked: Steam may log this connection off with LoggedInElsewhere.
+            if (resumeIds.Length > 0)
+            {
+                try
+                {
+                    SendGamesPlayed(resumeIds, 0, "games_resumed");
+                }
+                catch
+                {
+                    Emit(new { status = "error", message = "Не удалось возобновить список активных игр после разблокировки Steam." });
+                }
+            }
+        });
         callbacks.Subscribe<SteamClient.DisconnectedCallback>(_ =>
         {
             if (!connected.Task.IsCompleted)
@@ -542,25 +586,28 @@ internal static class Program
                         }
                     }
 
-                    // This is the same SteamKit2 message used by the library's
-                    // own Dota sample to tell Steam which AppIDs are being played.
-                    // An empty games_played collection clears the reported status.
-                    var gamesPlayed = new ClientMsgProtobuf<CMsgClientGamesPlayed>(
-                        EMsg.ClientGamesPlayed);
-                    foreach (var appId in appIds)
-                    {
-                        gamesPlayed.Body.games_played.Add(new CMsgClientGamesPlayed.GamePlayed
-                        {
-                            game_id = new GameID(appId),
-                        });
-                    }
-
-                    client.Send(gamesPlayed);
                     var requestId = root.TryGetProperty("requestId", out var requestIdElement) &&
                                     requestIdElement.TryGetInt32(out var parsedRequestId)
                         ? parsedRequestId
                         : 0;
-                    Emit(new { status = "games_sent", requestId, appIds = appIds.ToArray() });
+                    var ids = appIds.ToArray();
+                    bool blocked;
+                    lock (gamesLock)
+                    {
+                        activeAppIds = new SortedSet<uint>(appIds);
+                        blocked = playingBlocked;
+                    }
+
+                    if (blocked)
+                    {
+                        // Remember the complete list. The callback above re-submits
+                        // it as soon as Steam reports that the playing session is free.
+                        Emit(new { status = "games_waiting", requestId, appIds = ids });
+                    }
+                    else
+                    {
+                        SendGamesPlayed(ids, requestId, "games_sent");
+                    }
                 }
                 catch (JsonException)
                 {
@@ -589,7 +636,9 @@ internal static class Program
             // Clear the reported games before the helper disconnects.
             try
             {
-                if (client.IsConnected)
+                bool mayClear;
+                lock (gamesLock) mayClear = !playingBlocked;
+                if (client.IsConnected && mayClear)
                 {
                     var clearGames = new ClientMsgProtobuf<CMsgClientGamesPlayed>(
                         EMsg.ClientGamesPlayed);
