@@ -105,6 +105,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   static const String _activeGamesKey = 'chronix.active_app_ids';
   static const String _statsRunsKey = 'chronix.stats.status_runs';
   static const String _statsTotalSecondsKey = 'chronix.stats.active_status_seconds';
+  static const String _statsSessionStartedAtKey = 'chronix.stats.session_started_at_ms';
+  static const String _statsSessionPersistedSecondsKey = 'chronix.stats.session_persisted_seconds';
   static const int _maxConcurrentGames = 32;
 
   final AuthService _auth = AuthService();
@@ -170,8 +172,17 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     _steamUsernameController.dispose();
     _steamPasswordController.dispose();
     _statsTimer?.cancel();
-    unawaited(_finishStatsSession());
-    unawaited(_presence.close());
+
+    // The Android foreground service owns an active farming session. Destroying
+    // the Flutter Activity must detach the UI, not disconnect the Steam client.
+    final keepAndroidSession = Platform.isAndroid && _activeAppIds.isNotEmpty;
+    if (keepAndroidSession) {
+      unawaited(_checkpointStats());
+      unawaited(_presence.detachForBackground());
+    } else {
+      unawaited(_finishStatsSession());
+      unawaited(_presence.close());
+    }
     _auth.dispose();
     super.dispose();
   }
@@ -246,15 +257,43 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       await preferences.remove(_legacySelectedGameKey);
       await _persistSelectedGames();
 
-      // Presence is held by a live SteamKit2 process, not by local game EXEs.
-      // An old active marker cannot prove that Steam is still reporting it.
-      _activeAppIds.clear();
-      await preferences.remove(_activeGamesKey);
-      await preferences.remove('chronix.active_app_id');
+      // The Android foreground service persists active AppIDs while the
+      // Flutter Activity may be destroyed. Restore that state from native storage.
+      if (Platform.isAndroid) {
+        try {
+          final savedIds = await _androidBackgroundChannel.invokeListMethod<String>('getActiveGames');
+          if (savedIds != null) _activeAppIds.addAll(savedIds);
+        } catch (_) {
+          // A missing service store is treated as an inactive session.
+        }
+      } else {
+        _activeAppIds.clear();
+        await preferences.remove(_activeGamesKey);
+        await preferences.remove('chronix.active_app_id');
+      }
 
       await _auth.restoreSession();
       _steamId = _auth.steamId;
       _rememberSteamSession = _auth.authMethod == 'credentials';
+
+      if (Platform.isAndroid && _activeAppIds.isNotEmpty && _steamId != null) {
+        // Reattach the service after Android recreates the Activity or the app
+        // is opened again. The native service takes over future reconnections.
+        await _startAndroidForegroundService(_activeAppIds);
+      }
+
+      final savedSessionStart = preferences.getInt(_statsSessionStartedAtKey);
+      if (Platform.isAndroid && _activeAppIds.isNotEmpty && savedSessionStart != null) {
+        _statsSessionStartedAt = DateTime.fromMillisecondsSinceEpoch(savedSessionStart);
+        _statsSessionPersistedSeconds =
+            (preferences.getInt(_statsSessionPersistedSecondsKey) ?? 0)
+                .clamp(0, 2147483647).toInt();
+      } else {
+        _statsSessionStartedAt = null;
+        _statsSessionPersistedSeconds = 0;
+        await preferences.remove(_statsSessionStartedAtKey);
+        await preferences.remove(_statsSessionPersistedSecondsKey);
+      }
     } catch (error) {
       _setMessage(
         _tr('Не удалось загрузить настройки: $error', 'Could not load settings: $error'),
@@ -263,6 +302,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     } finally {
       if (mounted) {
         setState(() => _loading = false);
+        if (Platform.isAndroid && _statsSessionStartedAt != null) {
+          _startStatsTimer();
+        }
         if (!Platform.isAndroid && _auth.authMethod == 'credentials' && _steamId != null) {
           unawaited(_preparePresenceConnection());
         }
@@ -361,11 +403,20 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   void _beginStatsSession() {
     if (_statsSessionStartedAt != null) return;
 
-    _statsSessionStartedAt = DateTime.now();
+    final startedAt = DateTime.now();
+    _statsSessionStartedAt = startedAt;
     _statsSessionPersistedSeconds = 0;
     _statsRunCount += 1;
     unawaited(_saveStatsCounters());
+    unawaited(() async {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setInt(_statsSessionStartedAtKey, startedAt.millisecondsSinceEpoch);
+      await preferences.setInt(_statsSessionPersistedSecondsKey, 0);
+    }());
+    _startStatsTimer();
+  }
 
+  void _startStatsTimer() {
     _statsTimer?.cancel();
     _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
@@ -393,6 +444,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       final preferences = await SharedPreferences.getInstance();
       await preferences.setInt(_statsRunsKey, _statsRunCount);
       await preferences.setInt(_statsTotalSecondsKey, nextTotal);
+      await preferences.setInt(_statsSessionStartedAtKey, startedAt.millisecondsSinceEpoch);
+      await preferences.setInt(_statsSessionPersistedSecondsKey, elapsed);
       _statsTotalSeconds = nextTotal;
       _statsSessionPersistedSeconds = elapsed;
     } catch (_) {
@@ -402,16 +455,22 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     }
   }
 
-  Future<void> _startAndroidForegroundService() async {
+  Future<void> _startAndroidForegroundService(Iterable<String> appIds) async {
     if (!Platform.isAndroid) return;
-    try {
-      await _androidBackgroundChannel.invokeMethod<void>('start', {
-        'title': 'Chronix работает в фоне',
-        'text': 'Поддерживается активное соединение Chronix',
-      });
-    } on PlatformException catch (error) {
-      _setMessage(_tr('Не удалось запустить фоновый режим: ${error.message}', 'Could not start background mode: ${error.message}'), isError: true);
+    final credentials = await _auth.androidBackgroundCredentials();
+    if (credentials == null) {
+      throw StateError(_tr(
+        'Не найдена сохранённая Steam-сессия. Включи «Запомнить сессию на этом устройстве» и войди заново.',
+        'No remembered Steam session was found. Enable “Remember this session on this device” and sign in again.',
+      ));
     }
+    await _androidBackgroundChannel.invokeMethod<void>('start', {
+      'title': 'Chronix работает в фоне',
+      'text': 'Поддерживается активное соединение со Steam',
+      'username': credentials['username'],
+      'refreshToken': credentials['refreshToken'],
+      'appIds': jsonEncode(appIds.toList()..sort()),
+    });
   }
 
   Future<void> _finishStatsSession({bool notify = false}) async {
@@ -429,6 +488,9 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     }
     _statsSessionStartedAt = null;
     _statsSessionPersistedSeconds = 0;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.remove(_statsSessionStartedAtKey);
+    await preferences.remove(_statsSessionPersistedSecondsKey);
     if (mounted) setState(() {});
   }
 
@@ -548,6 +610,17 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       _statsSessionStartedAt = sessionIsActive ? DateTime.now() : null;
       _statsSessionPersistedSeconds = 0;
       await _saveStatsCounters();
+      final preferences = await SharedPreferences.getInstance();
+      if (_statsSessionStartedAt != null) {
+        await preferences.setInt(
+          _statsSessionStartedAtKey,
+          _statsSessionStartedAt!.millisecondsSinceEpoch,
+        );
+        await preferences.setInt(_statsSessionPersistedSecondsKey, 0);
+      } else {
+        await preferences.remove(_statsSessionStartedAtKey);
+        await preferences.remove(_statsSessionPersistedSecondsKey);
+      }
     } finally {
       _statsResetInProgress = false;
     }
@@ -993,13 +1066,13 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
 
     setState(() { _busy = true; _message = null; });
     try {
-      await _ensurePresenceConnected();
-      // Start the foreground service before announcing games so the native
-      // Steam connection stays alive when Android backgrounds the activity.
-      if (Platform.isAndroid) {
-        await _startAndroidForegroundService();
-      }
       final combined = <String>{..._activeAppIds, ...targets};
+      // Promote the native service immediately on the user's Start action.
+      // It persists the AppIDs and owns reconnection independently of Flutter.
+      if (Platform.isAndroid) {
+        await _startAndroidForegroundService(combined);
+      }
+      await _ensurePresenceConnected();
       await _presence.setGames(combined);
       _activeAppIds
         ..clear()

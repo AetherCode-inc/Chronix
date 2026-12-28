@@ -27,6 +27,7 @@ class AuthService {
   static const String _mobileCredentialTokenKey = 'chronix.mobile.steam_refresh_token';
   static const FlutterSecureStorage _mobileStorage = FlutterSecureStorage();
   static const MethodChannel _androidSteamAuthChannel = MethodChannel('com.chronix/steam_auth');
+  static const MethodChannel _androidBackgroundChannel = MethodChannel('com.chronix/background');
   static const EventChannel _androidSteamAuthEvents = EventChannel('com.chronix/steam_auth_events');
 
   final http.Client _client;
@@ -43,6 +44,39 @@ class AuthService {
     _client.close();
   }
 
+  Future<bool> _waitForAndroidSteamLoginIfRunning({
+    Duration timeout = const Duration(seconds: 90),
+  }) async {
+    if (!Platform.isAndroid) return false;
+    final running = await _androidSteamAuthChannel.invokeMethod<bool>('isRunning') ?? false;
+    if (!running) return false;
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      final connected = await _androidSteamAuthChannel.invokeMethod<bool>('isLoggedIn') ?? false;
+      if (connected) return true;
+      final stillRunning = await _androidSteamAuthChannel.invokeMethod<bool>('isRunning') ?? false;
+      if (!stillRunning) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    final connected = await _androidSteamAuthChannel.invokeMethod<bool>('isLoggedIn') ?? false;
+    final stillRunning = await _androidSteamAuthChannel.invokeMethod<bool>('isRunning') ?? false;
+    return connected || stillRunning;
+  }
+
+  /// Returns credentials only to the native background service. They are never
+  /// displayed in Flutter UI and the service encrypts its restart copy with Keystore.
+  Future<Map<String, String>?> androidBackgroundCredentials() async {
+    if (!Platform.isAndroid) return null;
+    final username = await _mobileStorage.read(key: _mobileCredentialUsernameKey);
+    final refreshToken = await _mobileStorage.read(key: _mobileCredentialTokenKey);
+    if (username == null || username.isEmpty ||
+        refreshToken == null || refreshToken.isEmpty) return null;
+    return <String, String>{
+      'username': username,
+      'refreshToken': refreshToken,
+    };
+  }
+
   Future<void> restoreSession() async {
     if (Platform.isAndroid) {
       // A remembered refresh token is a direct Steam session, not a Chronix
@@ -53,6 +87,29 @@ class AuthService {
         if (username != null && username.isNotEmpty &&
             refreshToken != null && refreshToken.isNotEmpty) {
           try {
+            final activeBackgroundAppIds =
+                await _androidBackgroundChannel.invokeListMethod<String>('getActiveGames') ?? const <String>[];
+            if (activeBackgroundAppIds.isNotEmpty) {
+              final savedSteamId = await _mobileStorage.read(key: _mobileSteamIdKey);
+              if (savedSteamId != null && savedSteamId.isNotEmpty) {
+                steamId = savedSteamId;
+                token = refreshToken;
+                authMethod = 'credentials';
+                return;
+              }
+            }
+            final connected = await _androidSteamAuthChannel.invokeMethod<bool>('isLoggedIn') ?? false;
+            final serviceLoginCompleted = connected ||
+                await _waitForAndroidSteamLoginIfRunning();
+            if (serviceLoginCompleted) {
+              final savedSteamId = await _mobileStorage.read(key: _mobileSteamIdKey);
+              if (savedSteamId != null && savedSteamId.isNotEmpty) {
+                steamId = savedSteamId;
+                token = refreshToken;
+                authMethod = 'credentials';
+                return;
+              }
+            }
             final restoredSteamId = await _runAndroidSteamAuth(
               method: 'startWithToken',
               arguments: {'username': username, 'refreshToken': refreshToken},
@@ -601,7 +658,7 @@ class AuthService {
 
     final connected =
         await _androidSteamAuthChannel.invokeMethod<bool>('isLoggedIn') ?? false;
-    if (connected) {
+    if (connected || await _waitForAndroidSteamLoginIfRunning()) {
       authMethod = 'credentials';
       return;
     }

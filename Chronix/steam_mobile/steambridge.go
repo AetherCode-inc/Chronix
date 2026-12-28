@@ -362,6 +362,13 @@ func (b *SteamBridge) PollEvent(timeoutMillis int64) string {
 	}
 }
 
+// IsRunning reports whether an authentication or reconnect attempt is active.
+func (b *SteamBridge) IsRunning() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.active
+}
+
 // IsLoggedIn reports whether Steam accepted the CM login and the connection is active.
 func (b *SteamBridge) IsLoggedIn() bool {
 	b.mu.Lock()

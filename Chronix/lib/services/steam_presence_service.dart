@@ -41,7 +41,8 @@ class SteamPresenceService {
       if (!connected) {
         throw StateError('Нет активного соединения со Steam. Повтори вход или нажми «Начать» ещё раз.');
       }
-      _startAndroidConnectionMonitor();
+      // The native foreground service owns Android health monitoring and
+      // reconnection. A Dart timer must not stop that service on a transient drop.
       return;
     }
 
@@ -237,6 +238,13 @@ class SteamPresenceService {
     for (final completer in _pendingRequests.values) {
       if (!completer.isCompleted) completer.completeError(error);
     }
+  }
+
+  Future<void> detachForBackground() async {
+    if (!Platform.isAndroid) return;
+    _androidHealthTimer?.cancel();
+    _androidHealthTimer = null;
+    _androidConnected = false;
   }
 
   Future<void> close() async {

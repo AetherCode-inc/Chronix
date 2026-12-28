@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.40 Beta — Persistent Android Steam session (2026-12-28)
+
+- Keep the existing Flutter interface and Start/Stop workflow unchanged.
+- Start the Android foreground service immediately from the Start action, before Steam connection checks and game-status submission.
+- Replace the six-hour-limited `dataSync` foreground service with `specialUse`, with an explicit service-purpose declaration.
+- Keep the Android Steam bridge alive when the Flutter Activity is destroyed; closing the UI no longer triggers Emergency Stop during an active farming session.
+- Persist active AppIDs and an encrypted copy of the remembered Steam refresh token using Android Keystore, allowing the sticky foreground service to reconnect after process recreation.
+- Monitor Steam connectivity in the native service, retry with bounded exponential backoff, and re-submit active AppIDs after reconnection.
+- Restore active AppIDs and the local statistics session when the app is opened again.
+- Restart an explicitly active session after device reboot or app replacement when Android permits the foreground-service start.
+- Steam does not acknowledge the active-games status or guarantee that playtime is credited.
+
+
 ## v0.30 Beta — Android Steam presence and background reliability (2026-12-28)
 
 - Publish the Android Steam persona as Online immediately after the CM login, before sending active-game AppIDs. This matches the Windows client's Steam presence initialization.
