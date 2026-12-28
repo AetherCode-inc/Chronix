@@ -47,7 +47,9 @@ class AuthService {
   Future<bool> _waitForAndroidSteamLoginIfRunning({
     Duration timeout = const Duration(seconds: 90),
   }) async {
-    if (!Platform.isAndroid) return false;
+    if (!Platform.isAndroid) {
+      return false;
+    }
     final running = await _androidSteamAuthChannel.invokeMethod<bool>('isRunning') ?? false;
     if (!running) return false;
     final deadline = DateTime.now().add(timeout);
@@ -66,7 +68,9 @@ class AuthService {
   /// Returns credentials only to the native background service. They are never
   /// displayed in Flutter UI and the service encrypts its restart copy with Keystore.
   Future<Map<String, String>?> androidBackgroundCredentials() async {
-    if (!Platform.isAndroid) return null;
+    if (!Platform.isAndroid) {
+      return null;
+    }
     final username = await _mobileStorage.read(key: _mobileCredentialUsernameKey);
     final refreshToken = await _mobileStorage.read(key: _mobileCredentialTokenKey);
     if (username == null || username.isEmpty ||

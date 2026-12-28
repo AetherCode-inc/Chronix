@@ -23,8 +23,6 @@ class SteamPresenceService {
   final Map<int, Completer<void>> _pendingRequests = <int, Completer<void>>{};
   static const MethodChannel _androidSteamChannel = MethodChannel('com.chronix/steam_auth');
   bool _androidConnected = false;
-  Timer? _androidHealthTimer;
-  bool _androidHealthCheckInFlight = false;
   int _nextRequestId = 0;
 
   bool get isConnected => Platform.isAndroid
@@ -66,40 +64,6 @@ class SteamPresenceService {
     return startFuture.whenComplete(() {
       if (identical(_startFuture, startFuture)) {
         _startFuture = null;
-      }
-    });
-  }
-
-  void _startAndroidConnectionMonitor() {
-    if (!Platform.isAndroid || _androidHealthTimer != null) return;
-
-    _androidHealthTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
-      if (_androidHealthCheckInFlight) return;
-      _androidHealthCheckInFlight = true;
-      try {
-        final connected =
-            await _androidSteamChannel.invokeMethod<bool>('isLoggedIn') ?? false;
-        final wasConnected = _androidConnected;
-        _androidConnected = connected;
-        if (wasConnected && !connected) {
-          _androidHealthTimer?.cancel();
-          _androidHealthTimer = null;
-          onDisconnected?.call(
-            'Соединение со Steam на Android завершилось. Нажми «Начать», чтобы подключиться заново.',
-          );
-        }
-      } catch (_) {
-        final wasConnected = _androidConnected;
-        _androidConnected = false;
-        if (wasConnected) {
-          _androidHealthTimer?.cancel();
-          _androidHealthTimer = null;
-          onDisconnected?.call(
-            'Не удалось проверить соединение со Steam на Android. Нажми «Начать», чтобы подключиться заново.',
-          );
-        }
-      } finally {
-        _androidHealthCheckInFlight = false;
       }
     });
   }
@@ -242,15 +206,11 @@ class SteamPresenceService {
 
   Future<void> detachForBackground() async {
     if (!Platform.isAndroid) return;
-    _androidHealthTimer?.cancel();
-    _androidHealthTimer = null;
     _androidConnected = false;
   }
 
   Future<void> close() async {
     if (Platform.isAndroid) {
-      _androidHealthTimer?.cancel();
-      _androidHealthTimer = null;
       try {
         await emergencyStop();
       } catch (_) {
