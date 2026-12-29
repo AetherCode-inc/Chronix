@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseGameIDs(t *testing.T) {
@@ -144,5 +145,35 @@ func TestSteamPresenceLoginGateWaitsForBothEvents(t *testing.T) {
 	accountInfoFirst.markLoggedOn()
 	if !accountInfoFirst.ready() {
 		t.Fatal("presence gate did not open when LoggedOnEvent arrived second")
+	}
+}
+
+func TestNewSteamBridgeUsesNonZeroLoginID(t *testing.T) {
+	bridge := NewSteamBridge()
+	if bridge.loginID == 0 {
+		t.Fatal("NewSteamBridge created a zero LoginID")
+	}
+}
+
+func TestLoggedInElsewhereUsesIncreasingRetryCooldown(t *testing.T) {
+	bridge := NewSteamBridge()
+	if got := bridge.markPlayingBlockedAfterLoggedInElsewhere(); got != 30*time.Second {
+		t.Fatalf("first cooldown = %s, want 30s", got)
+	}
+	if !bridge.IsPlayingBlocked() {
+		t.Fatal("playing state should be blocked during cooldown")
+	}
+
+	bridge.mu.Lock()
+	bridge.playingBlockedUntil = time.Now().Add(-time.Second)
+	bridge.mu.Unlock()
+	if bridge.IsPlayingBlocked() {
+		t.Fatal("playing state should unblock after cooldown expires")
+	}
+	if !bridge.ConsumePlayingSessionRefresh() {
+		t.Fatal("cooldown expiry should request a fresh GamesPlayed submission")
+	}
+	if got := bridge.markPlayingBlockedAfterLoggedInElsewhere(); got != 60*time.Second {
+		t.Fatalf("second cooldown = %s, want 60s", got)
 	}
 }

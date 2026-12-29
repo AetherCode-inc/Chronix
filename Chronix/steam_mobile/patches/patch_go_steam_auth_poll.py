@@ -201,7 +201,33 @@ def main() -> int:
         "Steam auth HTTP client call",
     )
 
-    # Match the desktop SteamKit2 presence client: use a desktop Windows OS type.
+    # JavaSteam/Idle Daddy is the working Android reference: retain Android OS identity
+    # and send the full Android CM logon metadata, including a non-zero LoginID.
+    auth_content = replace_once(
+        auth_content,
+        """import (
+	"context"
+	"errors"
+""",
+        """import (
+	"context"
+	cryptorand "crypto/rand"
+	"encoding/binary"
+	"errors"
+""",
+        "Android CM LoginID random imports",
+    )
+    if "LoginID uint32" not in details_content:
+        details_content = replace_once(
+            details_content,
+            "\t// DeviceFriendlyName labels the device in the modern Steam auth session.",
+            """	// LoginID is the stable Android client identifier used by Steam CM.
+	LoginID uint32
+
+	// DeviceFriendlyName labels the device in the modern Steam auth session.""",
+            "Android CM LoginID field",
+        )
+
     logon_content = replace_once(
         logon_content,
         """\tlanguage := "english"
@@ -211,11 +237,30 @@ def main() -> int:
 """,
         """\tlanguage := "english"
 \tprotocolVersion := uint32(MsgClientLogon_CurrentProtocol)
-\t// Match the working Windows SteamKit2 client's desktop OS profile.
 \tclientPackageVersion := uint32(1771)
-\tclientOsTypeValue := int32(16) // EOSType.Windows10
+\tclientOsTypeValue := int32(-500) // EOSType.AndroidUnknown
 \tclientOsType := uint32(clientOsTypeValue)
 \tsupportsRateLimitResponse := true
+\tloginID := details.LoginID
+\tif loginID == 0 {
+\t\tvar loginIDBytes [4]byte
+\t\tif _, err := cryptorand.Read(loginIDBytes[:]); err != nil {
+\t\t\treturn err
+\t\t}
+\t\tloginID = binary.LittleEndian.Uint32(loginIDBytes[:])
+\t\tif loginID == 0 {
+\t\t\tloginID = 1
+\t\t}
+\t}
+\tdeprecatedObfuscatedPrivateIP := loginID
+\tobfuscatedPrivateIP := &CMsgIPAddress{Ip: &CMsgIPAddress_V4{V4: loginID}}
+\tcellID := uint32(0)
+\tmachineName := details.DeviceFriendlyName
+\tif machineName == "" {
+\t\tmachineName = "Chronix Android"
+\t}
+\t// JavaSteam's Android fallback when no hardware serial is available.
+\tmachineID := []byte("JavaSteam-SerialNumber")
 \trememberPassword := details.ShouldRememberPassword
 \tlogon := &CMsgClientLogon{
 """,
@@ -226,11 +271,16 @@ def main() -> int:
         """\t\tClientLanguage:  &language,
 \t\tProtocolVersion: &protocolVersion,
 """,
-        """\t\tClientLanguage:           &language,
-\t\tProtocolVersion:           &protocolVersion,
-\t\tClientPackageVersion:      &clientPackageVersion,
-\t\tClientOsType:              &clientOsType,
-\t\tSupportsRateLimitResponse: &supportsRateLimitResponse,
+        """\t\tClientLanguage:                    &language,
+\t\tProtocolVersion:                   &protocolVersion,
+\t\tDeprecatedObfustucatedPrivateIp:   &deprecatedObfuscatedPrivateIP,
+\t\tCellId:                            &cellID,
+\t\tClientPackageVersion:              &clientPackageVersion,
+\t\tClientOsType:                      &clientOsType,
+\t\tObfuscatedPrivateIp:               obfuscatedPrivateIP,
+\t\tMachineId:                         machineID,
+\t\tMachineName:                       &machineName,
+\t\tSupportsRateLimitResponse:         &supportsRateLimitResponse,
 """,
         "Android CM logon metadata fields",
     )
@@ -256,7 +306,21 @@ def main() -> int:
         raise SystemExit(f"go-steam auth tests were not found: {test_source}")
     test_source.chmod(test_source.stat().st_mode | 0o200)
     test_content = test_source.read_text(encoding="utf-8")
-    if "Windows10 (16)" not in test_content:
+    if "AndroidUnknown (-500)" not in test_content:
+        test_content = replace_once(
+            test_content,
+            """\tif err := auth.LogOn(context.Background(), &LogOnDetails{
+\t\tUsername:    "alice",
+\t\tAccessToken: "access-token",
+\t}); err != nil {""",
+            """\tif err := auth.LogOn(context.Background(), &LogOnDetails{
+\t\tUsername:           "alice",
+\t\tAccessToken:        "access-token",
+\t\tDeviceFriendlyName: "Chronix Android",
+\t\tLoginID:            0x12345678,
+\t}); err != nil {""",
+            "Android CM LoginID deterministic fixture",
+        )
         test_content = replace_once(
             test_content,
             """\t\tif body.GetPassword() != "" {
@@ -269,15 +333,30 @@ def main() -> int:
 \t\tif body.GetClientPackageVersion() != 1771 {
 \t\t\tt.Fatalf("client package version = %d, want 1771", body.GetClientPackageVersion())
 \t\t}
-\t\texpectedDesktopOsType := int32(16)
-\t\tif body.GetClientOsType() != uint32(expectedDesktopOsType) {
-\t\t\tt.Fatalf("client OS type = %d, want Windows10 (16)", body.GetClientOsType())
+\t\texpectedAndroidOsType := int32(-500)
+\t\tif body.GetClientOsType() != uint32(expectedAndroidOsType) {
+\t\t\tt.Fatalf("client OS type = %d, want AndroidUnknown (-500)", body.GetClientOsType())
 \t\t}
 \t\tif !body.GetSupportsRateLimitResponse() {
 \t\t\tt.Fatal("supports rate limit response is false")
 \t\t}
+\t\tif body.ObfuscatedPrivateIp == nil || body.ObfuscatedPrivateIp.GetV4() != 0x12345678 {
+\t\t\tt.Fatalf("obfuscated private IP = %#v, want stable LoginID 0x12345678", body.ObfuscatedPrivateIp)
+\t\t}
+\t\tif body.GetDeprecatedObfustucatedPrivateIp() != 0x12345678 {
+\t\t\tt.Fatalf("legacy obfuscated private IP = %08x, want 12345678", body.GetDeprecatedObfustucatedPrivateIp())
+\t\t}
+\t\tif body.CellId == nil || body.GetCellId() != 0 {
+\t\t\tt.Fatalf("cell ID = %#v, want explicitly present zero", body.CellId)
+\t\t}
+\t\tif body.GetMachineName() != "Chronix Android" {
+\t\t\tt.Fatalf("machine name = %q, want Chronix Android", body.GetMachineName())
+\t\t}
+\t\tif string(body.MachineId) != "JavaSteam-SerialNumber" {
+\t\t\tt.Fatalf("machine ID = %q, want JavaSteam Android fallback", string(body.MachineId))
+\t\t}
 """,
-            "Desktop Steam CM logon metadata assertions",
+            "Android JavaSteam CM logon metadata assertions",
         )
 
     if "func TestChronixSetGamesPlayedBuildsClientGamesPlayedMessage" not in test_content:

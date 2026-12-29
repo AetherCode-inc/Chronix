@@ -1,12 +1,11 @@
 # Changelog
 
-## v1.10 Beta — Desktop Steam CM presence compatibility (2026-12-29)
+## v1.10 Release — Android Steam CM logon parity (2026-12-29)
 
-- Fix the Android Steam CM logon profile to match the working desktop SteamKit2 client: advertise EOSType.Windows10 (16), not EOSType.AndroidUnknown (-500). The previous Android-specific identity was a material protocol difference from the known working Windows path.
-- Keep the client package version and rate-limit response metadata, the authenticated-session gate, and the ClientGamesPlayed AppID payload unchanged.
-- Preserve the existing foreground-service behavior and stop-time notification.
-- Add a regression assertion that the generated CM logon packet uses the desktop Windows OS value.
-- Keep all Windows application/helper sources and Windows release assets unchanged.
+- Restore EOSType.AndroidUnknown (-500), matching the working JavaSteam/Idle Daddy Android client.
+- Complete the Android CMsgClientLogon profile with a non-zero LoginID in both obfuscated-private-IP fields, cell_id, machine_name, and JavaSteam's Android machine-ID fallback, in addition to package version 1771 and rate-limit response support.
+- Handle Steam EResult LoggedInElsewhere as an active playing-session conflict and apply an increasing retry cooldown instead of reconnecting and resubmitting immediately.
+- Preserve the authenticated-session gate, ClientGamesPlayed AppID payload, foreground-service behavior, and stop-time notification. Windows application/helper sources and Windows release assets remain unchanged.
 
 ## v1.00 Release — Android playtime session and notification fixes (2026-12-29)
 

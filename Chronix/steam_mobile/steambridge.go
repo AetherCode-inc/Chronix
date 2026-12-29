@@ -3,6 +3,8 @@ package steambridge
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +29,10 @@ type SteamBridge struct {
 	active         bool
 	loggedIn       bool
 	playingBlocked         bool
+	playingBlockedUntil    time.Time
+	playingBlockRetryCount int
 	playingRefreshRequired bool
+	loginID                uint32
 }
 
 // steamPresenceLoginGate prevents game status from being sent before Steam has
@@ -52,8 +57,23 @@ func (gate *steamPresenceLoginGate) ready() bool {
 // NewSteamBridge creates a bridge for one active Android Steam session.
 func NewSteamBridge() *SteamBridge {
 	return &SteamBridge{
-		events: make(chan string, 128),
+		events:  make(chan string, 128),
+		loginID: newSteamLoginID(),
 	}
+}
+
+func newSteamLoginID() uint32 {
+	var raw [4]byte
+	if _, err := cryptorand.Read(raw[:]); err == nil {
+		if id := binary.LittleEndian.Uint32(raw[:]); id != 0 {
+			return id
+		}
+	}
+	fallback := uint32(time.Now().UnixNano())
+	if fallback == 0 {
+		return 1
+	}
+	return fallback
 }
 
 // StartLogin starts Steam credential authentication asynchronously.
@@ -98,7 +118,7 @@ func (b *SteamBridge) start(username, password, refreshToken string, rememberSes
 	b.guardReplies = make(chan string, 1)
 	b.active = true
 	b.loggedIn = false
-	b.playingBlocked = false
+	// Keep the LoggedInElsewhere cooldown across automatic token reconnects.
 	b.playingRefreshRequired = false
 	b.drainEventsLocked()
 	b.mu.Unlock()
@@ -254,6 +274,8 @@ func (b *SteamBridge) run(
 	if err := client.Auth.LogOn(ctx, &steam.LogOnDetails{
 		Username:               username,
 		AccessToken:            refreshToken,
+		DeviceFriendlyName:     "Chronix Android",
+		LoginID:                b.loginID,
 		ShouldRememberPassword: rememberSession,
 	}); err != nil {
 		b.emit(map[string]any{
@@ -304,6 +326,12 @@ func (b *SteamBridge) run(
 		case event := <-client.Events():
 			switch value := event.(type) {
 			case *steam.LoggedOnEvent:
+				b.mu.Lock()
+				if b.client == client && b.playingBlocked &&
+					(b.playingBlockedUntil.IsZero() || !time.Now().Before(b.playingBlockedUntil)) {
+					b.playingBlockedUntil = time.Now().Add(b.nextPlayingBlockRetryDelayLocked())
+				}
+				b.mu.Unlock()
 				if !loggedIn {
 					// The CM response header carries the authenticated SteamID.
 					// ClientSteamId is the ID supplied by the client in the request.
@@ -351,6 +379,16 @@ func (b *SteamBridge) run(
 				}
 				return
 			case *steam.LoggedOffEvent:
+				if value.Result == steamlang.EResult_LoggedInElsewhere {
+					delay := b.markPlayingBlockedAfterLoggedInElsewhere()
+					b.emit(map[string]any{
+						"type": "playing_session",
+						"blocked": true,
+						"reason": "LoggedInElsewhere",
+						"retryAfterSeconds": int(delay.Seconds()),
+						"message": fmt.Sprintf("Steam сообщил, что аккаунт уже играет на другом устройстве. Chronix повторит попытку через %d сек.", int(delay.Seconds())),
+					})
+				}
 				b.emit(map[string]any{
 					"type": "disconnected",
 					"message": fmt.Sprintf("Steam завершил сессию (%v).", value.Result),
@@ -361,7 +399,9 @@ func (b *SteamBridge) run(
 				if b.client == client {
 					wasBlocked := b.playingBlocked
 					b.playingBlocked = value.PlayingBlocked
-					if wasBlocked && !value.PlayingBlocked {
+					b.playingBlockedUntil = time.Time{}
+					if !value.PlayingBlocked && wasBlocked {
+						b.playingBlockRetryCount = 0
 						b.playingRefreshRequired = true
 					}
 				}
@@ -503,7 +543,35 @@ func (b *SteamBridge) IsLoggedIn() bool {
 func (b *SteamBridge) IsPlayingBlocked() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.playingBlocked && !b.playingBlockedUntil.IsZero() && !time.Now().Before(b.playingBlockedUntil) {
+		b.playingBlocked = false
+		b.playingBlockedUntil = time.Time{}
+		b.playingRefreshRequired = true
+	}
 	return b.playingBlocked
+}
+
+// nextPlayingBlockRetryDelayLocked returns 30s, 60s, 120s, 240s, then a 5-minute cap.
+func (b *SteamBridge) nextPlayingBlockRetryDelayLocked() time.Duration {
+	delay := 30 * time.Second
+	for attempt := 1; attempt < b.playingBlockRetryCount && delay < 5*time.Minute; attempt++ {
+		delay *= 2
+	}
+	if delay > 5*time.Minute {
+		delay = 5 * time.Minute
+	}
+	return delay
+}
+
+func (b *SteamBridge) markPlayingBlockedAfterLoggedInElsewhere() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.playingBlocked = true
+	b.playingBlockRetryCount++
+	delay := b.nextPlayingBlockRetryDelayLocked()
+	b.playingBlockedUntil = time.Now().Add(delay)
+	b.playingRefreshRequired = false
+	return delay
 }
 
 // ConsumePlayingSessionRefresh reports and clears a blocked-to-unblocked transition.
@@ -572,6 +640,8 @@ func (b *SteamBridge) Stop() {
 	b.active = false
 	b.loggedIn = false
 	b.playingBlocked = false
+	b.playingBlockedUntil = time.Time{}
+	b.playingBlockRetryCount = 0
 	b.playingRefreshRequired = false
 	b.guardReplies = nil
 	b.mu.Unlock()
