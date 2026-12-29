@@ -203,8 +203,8 @@ def main() -> int:
 
     # JavaSteam/Idle Daddy is the working Android reference: retain Android OS identity
     # and send the full Android CM logon metadata, including a non-zero LoginID.
-    auth_content = replace_once(
-        auth_content,
+    logon_content = replace_once(
+        logon_content,
         """import (
 	"context"
 	"errors"
