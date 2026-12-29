@@ -752,6 +752,10 @@ jobs:
           import android.os.IBinder
           import android.os.Looper
           import android.os.PowerManager
+          import android.util.Log
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
           import androidx.core.content.ContextCompat
           import com.chronix.steambridge.SteamBridge
           
@@ -763,7 +767,7 @@ jobs:
               private var statusSubmitted = false
               private var retryDelayMs = 5_000L
               private var nextRetryAtMs = 0L
-              private var lastNotificationText: String? = null
+              private var lastGamesSubmittedAtMs = 0L
               private var lastElapsedCheckpointMs = 0L
           
               private val bridge: SteamBridge
@@ -774,6 +778,7 @@ jobs:
                   private const val RUNNING_ID = 7301
                   private const val STOPPED_ID = 7302
                   private const val MONITOR_INTERVAL_MS = 3_000L
+                   private const val GAME_STATUS_REFRESH_INTERVAL_MS = 60_000L
           
                   private fun ensureChannel(context: Context) {
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -789,9 +794,9 @@ jobs:
                       val manager = context.getSystemService(NotificationManager::class.java)
                       val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                           Notification.Builder(context, CHANNEL_ID) else Notification.Builder(context)
+                      val stoppedAt = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
                       builder.setSmallIcon(context.applicationInfo.icon)
-                          .setContentTitle("Chronix: активность остановлена")
-                          .setContentText("Соединение или активная сессия Chronix завершилась.")
+                          .setContentTitle("Накрутка остановилась в $stoppedAt")
                           .setAutoCancel(true)
                       manager.notify(STOPPED_ID, builder.build())
                   }
@@ -812,9 +817,7 @@ jobs:
           
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   // Promote the service immediately; never wait for the Steam login first.
-                  val initialText = notificationText()
-                  startForegroundCompat(buildNotification(initialText))
-                  lastNotificationText = initialText
+                  startForegroundCompat(buildNotification())
           
                   if (intent != null) {
                       val username = intent.getStringExtra("username")
@@ -822,7 +825,6 @@ jobs:
                       val appIds = intent.getStringExtra("appIds")
                       if (!username.isNullOrBlank() && !refreshToken.isNullOrBlank() && !appIds.isNullOrBlank()) {
                           if (!ChronixSteamSessionStore.save(this, username, refreshToken, appIds)) {
-                              updateNotification()
                               stopSelf(startId)
                               return START_NOT_STICKY
                           }
@@ -830,7 +832,6 @@ jobs:
                           wasConnected = false
                           retryDelayMs = 5_000L
                           nextRetryAtMs = 0L
-                          lastNotificationText = null
                       }
                   }
           
@@ -840,7 +841,6 @@ jobs:
                       return START_NOT_STICKY
                   }
                   lastElapsedCheckpointMs = ChronixSteamSessionStore.elapsedMs(this)
-                  updateNotification()
                   startMonitor()
                   return START_STICKY
               }
@@ -857,7 +857,7 @@ jobs:
                   }
               }
           
-              private fun buildNotification(message: String): Notification {
+              private fun buildNotification(): Notification {
                   val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
                   val pendingIntent = launchIntent?.let {
                       PendingIntent.getActivity(
@@ -872,31 +872,10 @@ jobs:
                       Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
                   builder.setSmallIcon(applicationInfo.icon)
                       .setContentTitle("Chronix")
-                      .setContentText(message)
+
                       .setOngoing(true)
                   if (pendingIntent != null) builder.setContentIntent(pendingIntent)
                   return builder.build()
-              }
-          
-              private fun notificationText(): String {
-                  val hours = ChronixSteamSessionStore.elapsedMs(this) / 3_600_000L
-                  val lastTwo = (hours % 100L).toInt()
-                  val lastOne = (hours % 10L).toInt()
-                  val noun = when {
-                      lastTwo in 11..14 -> "часов"
-                      lastOne == 1 -> "час"
-                      lastOne in 2..4 -> "часа"
-                      else -> "часов"
-                  }
-                  return "Chronix работает в фоне: $hours $noun"
-              }
-          
-              private fun updateNotification() {
-                  val text = notificationText()
-                  if (text == lastNotificationText) return
-                  lastNotificationText = text
-                  val manager = getSystemService(NotificationManager::class.java)
-                  manager.notify(RUNNING_ID, buildNotification(text))
               }
           
               private fun startMonitor() {
@@ -924,7 +903,6 @@ jobs:
                       ChronixSteamSessionStore.checkpointElapsed(this)
                       lastElapsedCheckpointMs = ChronixSteamSessionStore.elapsedMs(this)
                   }
-                  updateNotification()
           
                   val now = System.currentTimeMillis()
                   val connected = try { bridge.isLoggedIn() } catch (_: Exception) { false }
@@ -942,18 +920,21 @@ jobs:
                           return
                       }
           
-                      if (!wasConnected || !statusSubmitted) {
+                      val refreshDue = now - lastGamesSubmittedAtMs >= GAME_STATUS_REFRESH_INTERVAL_MS
+                      if (!wasConnected || !statusSubmitted || refreshDue) {
                           val error = try { bridge.setGamesPlayed(session.appIdsJson) } catch (exception: Exception) {
                               exception.message ?: "Не удалось отправить список игр"
                           }
                           if (error.isNullOrBlank()) {
                               statusSubmitted = true
                               wasConnected = true
+                              lastGamesSubmittedAtMs = now
                               retryDelayMs = 5_000L
                               nextRetryAtMs = 0L
                           } else {
                               statusSubmitted = false
                               wasConnected = true
+                              Log.w("ChronixBackground", "ClientGamesPlayed submission failed: $error")
                           }
                       }
                       return
@@ -999,8 +980,6 @@ jobs:
                   val session = ChronixSteamSessionStore.load(context) ?: return
                   if (session.appIds.isEmpty()) return
                   val serviceIntent = Intent(context, ChronixBackgroundService::class.java)
-                      .putExtra("title", "Chronix работает в фоне")
-                      .putExtra("text", "Восстанавливаем соединение со Steam")
                       .putExtra("username", session.username)
                       .putExtra("refreshToken", session.refreshToken)
                       .putExtra("appIds", session.appIdsJson)

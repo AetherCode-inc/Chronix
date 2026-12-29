@@ -106,13 +106,15 @@ def main() -> int:
 
     auth_source = module_copy / "auth_session.go"
     details_source = module_copy / "logon-details.go"
-    for source in (auth_source, details_source):
+    logon_source = module_copy / "auth.go"
+    for source in (auth_source, details_source, logon_source):
         if not source.is_file():
             raise SystemExit(f"Required go-steam source was not found: {source}")
         source.chmod(source.stat().st_mode | 0o200)
 
     auth_content = auth_source.read_text(encoding="utf-8")
     details_content = details_source.read_text(encoding="utf-8")
+    logon_content = logon_source.read_text(encoding="utf-8")
 
     # Steam may rotate an expired mobile challenge. PollAuthSessionStatus then
     # supplies a new client_id and challenge URL; all subsequent polls must use it.
@@ -199,6 +201,39 @@ def main() -> int:
         "Steam auth HTTP client call",
     )
 
+    # SteamKit2 supplies CM client metadata; identify this connection as Android.
+    logon_content = replace_once(
+        logon_content,
+        """\tlanguage := "english"
+\tprotocolVersion := uint32(MsgClientLogon_CurrentProtocol)
+\trememberPassword := details.ShouldRememberPassword
+\tlogon := &CMsgClientLogon{
+""",
+        """\tlanguage := "english"
+\tprotocolVersion := uint32(MsgClientLogon_CurrentProtocol)
+\t// Match SteamKit2's Android CM client metadata.
+\tclientPackageVersion := uint32(1771)
+\tclientOsType := uint32(int32(-500)) // EOSType.AndroidUnknown
+\tsupportsRateLimitResponse := true
+\trememberPassword := details.ShouldRememberPassword
+\tlogon := &CMsgClientLogon{
+""",
+        "Android CM logon metadata variables",
+    )
+    logon_content = replace_once(
+        logon_content,
+        """\t\tClientLanguage:  &language,
+\t\tProtocolVersion: &protocolVersion,
+""",
+        """\t\tClientLanguage:           &language,
+\t\tProtocolVersion:           &protocolVersion,
+\t\tClientPackageVersion:      &clientPackageVersion,
+\t\tClientOsType:              &clientOsType,
+\t\tSupportsRateLimitResponse: &supportsRateLimitResponse,
+""",
+        "Android CM logon metadata fields",
+    )
+
     # Add optional hooks without changing the existing go-steam public behavior.
     if "OnSteamID func(uint64)" not in details_content:
         details_content = replace_once(
@@ -220,6 +255,72 @@ def main() -> int:
         raise SystemExit(f"go-steam auth tests were not found: {test_source}")
     test_source.chmod(test_source.stat().st_mode | 0o200)
     test_content = test_source.read_text(encoding="utf-8")
+    if "AndroidUnknown (-500)" not in test_content:
+        test_content = replace_once(
+            test_content,
+            """\t\tif body.GetPassword() != "" {
+\t\t\tt.Fatalf("password = %q", body.GetPassword())
+\t\t}
+""",
+            """\t\tif body.GetPassword() != "" {
+\t\t\tt.Fatalf("password = %q", body.GetPassword())
+\t\t}
+\t\tif body.GetClientPackageVersion() != 1771 {
+\t\t\tt.Fatalf("client package version = %d, want 1771", body.GetClientPackageVersion())
+\t\t}
+\t\tif body.GetClientOsType() != uint32(int32(-500)) {
+\t\t\tt.Fatalf("client OS type = %d, want AndroidUnknown (-500)", body.GetClientOsType())
+\t\t}
+\t\tif !body.GetSupportsRateLimitResponse() {
+\t\t\tt.Fatal("supports rate limit response is false")
+\t\t}
+""",
+            "Android CM logon metadata assertions",
+        )
+
+    if "func TestChronixSetGamesPlayedBuildsClientGamesPlayedMessage" not in test_content:
+        test_content += r'''
+
+// TestChronixSetGamesPlayedBuildsClientGamesPlayedMessage verifies the exact
+// CM protobuf envelope and AppID values used by the Android idling bridge.
+func TestChronixSetGamesPlayedBuildsClientGamesPlayedMessage(t *testing.T) {
+	client := &Client{
+		events: make(chan any, 1),
+		session: &clientSession{
+			ctx:       context.Background(),
+			conn:      testConnection{},
+			writes:    make(chan protocol.IMsg, 1),
+			heartbeat: make(chan time.Duration, 1),
+		},
+	}
+	client.GC = newGC(client)
+	client.GC.SetGamesPlayed(730, 440)
+
+	select {
+	case msg := <-client.session.writes:
+		clientMsg, ok := msg.(*protocol.ClientMsgProtobuf)
+		if !ok {
+			t.Fatalf("message = %T", msg)
+		}
+		if clientMsg.GetMsgType() != steamlang.EMsg_ClientGamesPlayed {
+			t.Fatalf("message type = %v, want ClientGamesPlayed", clientMsg.GetMsgType())
+		}
+		body, ok := clientMsg.Body.(*steampb.CMsgClientGamesPlayed)
+		if !ok {
+			t.Fatalf("body = %T", clientMsg.Body)
+		}
+		games := body.GetGamesPlayed()
+		if len(games) != 2 {
+			t.Fatalf("games played count = %d, want 2", len(games))
+		}
+		if games[0].GetGameId() != 730 || games[1].GetGameId() != 440 {
+			t.Fatalf("game IDs = %d, %d; want 730, 440", games[0].GetGameId(), games[1].GetGameId())
+		}
+	default:
+		t.Fatal("ClientGamesPlayed message was not queued")
+	}
+}
+'''
     if "func TestAuthSessionPollingRotatesClientIDForRenewedChallenge" not in test_content:
         test_content += r'''
 
@@ -311,6 +412,7 @@ func TestAuthSessionPollingRotatesClientIDForRenewedChallenge(t *testing.T) {
 
     auth_source.write_text(auth_content, encoding="utf-8")
     details_source.write_text(details_content, encoding="utf-8")
+    logon_source.write_text(logon_content, encoding="utf-8")
     subprocess.run(
         [
             "go",
@@ -323,7 +425,8 @@ func TestAuthSessionPollingRotatesClientIDForRenewedChallenge(t *testing.T) {
     )
     print(
         "Patched go-steam: 480 Steam Guard polls, transient HTTP retries, "
-        "challenge client_id rotation, early SteamID, and Steam Guard progress callbacks."
+        "challenge client_id rotation, Android CM metadata, ClientGamesPlayed protobuf coverage, "
+        "early SteamID, and Steam Guard progress callbacks."
     )
     return 0
 

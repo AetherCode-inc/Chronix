@@ -1,7 +1,7 @@
 name: chronix
 description: Chronix — Steam account and game-library companion for Windows and Android.
 publish_to: "none"
-version: 0.90.0+32
+version: 1.00.0+33
 
 environment:
   sdk: ">=3.5.0 <4.0.0"

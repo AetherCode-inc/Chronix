@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.00 Release — Android playtime session and notification fixes (2026-12-29)
+
+- Match Steam CM logon metadata used by SteamKit2: identify the Android client OS, include client package version 1771, and advertise rate-limit response support.
+- Add Go regression coverage for Android CM logon metadata and the exact ClientGamesPlayed protobuf message containing selected AppIDs.
+- Re-submit the active Android AppID list every 60 seconds while Steam remains authenticated, and log reconnect/status-submission failures for diagnosis.
+- Remove the visible “Chronix работает в фоне” text from the mandatory Android foreground-service notification; keep only the minimal Chronix notification required by Android while farming is active.
+- Change the separate stop notification to “Накрутка остановилась в HH:mm”, using the device's local time; enable stop notifications by default and request notification permission when starting a session.
+- Keep Windows source, SteamKit2 helper, and Windows release assets unchanged.
+
+
 ## v0.90 Beta — Android Steam presence initialization (2026-12-29)
 
 - Add a persistent sign-in hint recommending that users disable VPN when Steam login fails.

@@ -148,7 +148,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   static const String _androidBackgroundPermissionKey = 'chronix.android.background_permission_requested';
   static const String _androidStopNotificationsKey = 'chronix.android.stop_notifications';
   bool _androidBackgroundPermissionRequested = false;
-  bool _androidStopNotifications = false;
+  bool _androidStopNotifications = true;
   String _language = 'ru';
   int _statsRunCount = 0;
   int _statsTotalSeconds = 0;
@@ -213,7 +213,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         _androidBackgroundPermissionRequested =
             preferences.getBool(_androidBackgroundPermissionKey) ?? false;
         _androidStopNotifications =
-            preferences.getBool(_androidStopNotificationsKey) ?? false;
+            preferences.getBool(_androidStopNotificationsKey) ?? true;
       }
 
       final savedLanguage = preferences.getString(_languageKey);
@@ -479,8 +479,6 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       ));
     }
     await _androidBackgroundChannel.invokeMethod<void>('start', {
-      'title': 'Chronix работает в фоне',
-      'text': 'Поддерживается активное соединение со Steam',
       'username': credentials['username'],
       'refreshToken': credentials['refreshToken'],
       'appIds': jsonEncode(appIds.toList()..sort()),
@@ -1173,6 +1171,21 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       // Promote the native service immediately on the user's Start action.
       // It persists the AppIDs and owns reconnection independently of Flutter.
       if (Platform.isAndroid) {
+        if (_androidStopNotifications) {
+          final notificationStatus = await Permission.notification.status;
+          if (!notificationStatus.isGranted) {
+            final requestedStatus = await Permission.notification.request();
+            if (!requestedStatus.isGranted && mounted) {
+              _setMessage(
+                _tr(
+                  'Разреши уведомления Chronix, чтобы получать сообщение со временем остановки накрутки.',
+                  'Allow Chronix notifications to receive the farming stop-time alert.',
+                ),
+                isError: false,
+              );
+            }
+          }
+        }
         await _startAndroidForegroundService(combined);
         // From this point the foreground service has durably accepted the
         // requested AppIDs. Mark the session active before any login wait so
@@ -2061,8 +2074,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   title: Text(_tr('Уведомлять при остановке', 'Notify when activity stops')),
                   subtitle: Text(
                     _tr(
-                      'Показывает системное уведомление, когда активная сессия Chronix завершается или соединение обрывается.',
-                      'Shows a system notification when the Chronix session ends or the connection is lost.',
+                      'Показывает только время остановки накрутки, например: «Накрутка остановилась в 00:00».',
+                      'Shows only the farming stop time, for example: “Farming stopped at 00:00”.',
                     ),
                     style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.4),
                   ),
