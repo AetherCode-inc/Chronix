@@ -1,6 +1,8 @@
 package steambridge
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
@@ -84,5 +86,41 @@ func TestPlayingSessionRefreshIsConsumedOnce(t *testing.T) {
 	bridge.mu.Unlock()
 	if bridge.IsPlayingBlocked() {
 		t.Fatal("IsPlayingBlocked() = true after session was unblocked")
+	}
+}
+
+func TestConnectSteamRetriesTransientFailures(t *testing.T) {
+	attempts := 0
+	endpoint, err := connectSteamWithRetry(context.Background(), func(context.Context) (string, error) {
+		attempts++
+		if attempts == 1 {
+			return "", errors.New("temporary VPN route failure")
+		}
+		return "cmp1-eu1.steamserver.net:443", nil
+	})
+	if err != nil {
+		t.Fatalf("connectSteamWithRetry returned an error: %v", err)
+	}
+	if endpoint != "cmp1-eu1.steamserver.net:443" {
+		t.Fatalf("connectSteamWithRetry endpoint = %q", endpoint)
+	}
+	if attempts != 2 {
+		t.Fatalf("connectSteamWithRetry attempts = %d, want 2", attempts)
+	}
+}
+
+func TestConnectSteamRetryStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	attempts := 0
+	_, err := connectSteamWithRetry(ctx, func(context.Context) (string, error) {
+		attempts++
+		cancel()
+		return "", errors.New("network unavailable")
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("connectSteamWithRetry error = %v, want context.Canceled", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("connectSteamWithRetry attempts = %d, want 1", attempts)
 	}
 }

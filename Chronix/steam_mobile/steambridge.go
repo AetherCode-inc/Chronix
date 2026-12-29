@@ -196,10 +196,18 @@ func (b *SteamBridge) run(
 		"type": "status",
 		"message": "Токен получен. Подключаемся к аккаунту Steam…",
 	})
-	if _, err := client.ConnectContext(ctx); err != nil {
+	// VPN routes can make one Steam CM WebSocket temporarily unreachable.
+	// Retry directory discovery and dialing instead of failing after one selected CM.
+	connectCtx, connectCancel := context.WithTimeout(ctx, 210*time.Second)
+	_, connectErr := connectSteamWithRetry(connectCtx, client.ConnectContext)
+	connectCancel()
+	if connectErr != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		b.emit(map[string]any{
 			"type": "error",
-			"message": "Не удалось подключиться к Steam. Проверь интернет-соединение и повтори попытку.",
+			"message": "Не удалось подключиться к Steam после нескольких попыток. Проверь доступность Steam через текущую сеть или VPN: " + safeError(connectErr),
 		})
 		return
 	}
@@ -314,6 +322,49 @@ func (b *SteamBridge) run(
 			}
 		}
 	}
+}
+
+
+// connectSteamWithRetry retries Steam directory discovery and CM WebSocket dialing.
+// Each ConnectContext call selects a fresh endpoint from the current directory or
+// the built-in fallback list. This helps on VPN routes where individual CM nodes
+// may be intermittently unavailable.
+func connectSteamWithRetry(
+	ctx context.Context,
+	connect func(context.Context) (string, error),
+) (string, error) {
+	const maxAttempts = 4
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		endpoint, err := connect(ctx)
+		if err == nil {
+			return endpoint, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if attempt == maxAttempts {
+			break
+		}
+
+		timer := time.NewTimer(time.Duration(attempt) * time.Second)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("Steam CM connection failed without a network error")
+	}
+	return "", fmt.Errorf("Steam CM connection failed after %d attempts: %w", maxAttempts, lastErr)
 }
 
 func (b *SteamBridge) waitForGuardCode(ctx context.Context) (string, error) {

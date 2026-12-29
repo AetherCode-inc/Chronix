@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.70 Beta — Android Steam sign-in network resilience (2026-12-29)
+
+- Improve Android Steam Guard sign-in reliability with bounded per-request timeouts and retries for transient Steam authentication API network/server failures.
+- Retry Steam CM WebSocket connection and directory discovery up to four times with backoff, covering VPN routes where an individual CM endpoint is temporarily unreachable.
+- Preserve the existing Android login UI, Steam Guard workflow, remembered-session storage and background service.
+- Keep Windows application source and release package unchanged; this is an Android-only release.
+
 ## v0.60 Beta — Steam session lock handling, local game names and agreement (2026-12-28)
 
 - Add Russian and English End User License Agreements accessible at the bottom of both Windows and Android sign-in cards.

@@ -11,6 +11,8 @@ permissions: {}
 jobs:
   windows:
     name: Build Windows x64
+    # Android-only release commits skip Windows packaging so the existing EXE stays untouched.
+    if: ${{ !(github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[android-only]')) }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -1133,7 +1135,7 @@ jobs:
 
   release-windows:
     name: Attach Windows build to GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Bump Chronix version to '))
+    if: ${{ (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Bump Chronix version to '))) && !(github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[android-only]')) }}
     needs: [windows, release]
     runs-on: ubuntu-latest
     permissions:
