@@ -201,8 +201,8 @@ def main() -> int:
         "Steam auth HTTP client call",
     )
 
-    # JavaSteam/Idle Daddy is the working Android reference: retain Android OS identity
-    # and send the full Android CM logon metadata, including a non-zero LoginID.
+    # Match the desktop CM OS profile used by Chronix's known-working SteamKit2 client.
+    # Keep Android session metadata and the non-zero LoginID.
     logon_content = replace_once(
         logon_content,
         """import (
@@ -238,7 +238,7 @@ def main() -> int:
         """\tlanguage := "english"
 \tprotocolVersion := uint32(MsgClientLogon_CurrentProtocol)
 \tclientPackageVersion := uint32(1771)
-\tclientOsTypeValue := int32(-500) // EOSType.AndroidUnknown
+\tclientOsTypeValue := int32(16) // EOSType.Windows10
 \tclientOsType := uint32(clientOsTypeValue)
 \tsupportsRateLimitResponse := true
 \tloginID := details.LoginID
@@ -306,7 +306,7 @@ def main() -> int:
         raise SystemExit(f"go-steam auth tests were not found: {test_source}")
     test_source.chmod(test_source.stat().st_mode | 0o200)
     test_content = test_source.read_text(encoding="utf-8")
-    if "AndroidUnknown (-500)" not in test_content:
+    if "Windows10 (16)" not in test_content:
         test_content = replace_once(
             test_content,
             """\tif err := auth.LogOn(context.Background(), &LogOnDetails{
@@ -333,9 +333,9 @@ def main() -> int:
 \t\tif body.GetClientPackageVersion() != 1771 {
 \t\t\tt.Fatalf("client package version = %d, want 1771", body.GetClientPackageVersion())
 \t\t}
-\t\texpectedAndroidOsType := int32(-500)
-\t\tif body.GetClientOsType() != uint32(expectedAndroidOsType) {
-\t\t\tt.Fatalf("client OS type = %d, want AndroidUnknown (-500)", body.GetClientOsType())
+\t\texpectedDesktopOsType := int32(16)
+\t\tif body.GetClientOsType() != uint32(expectedDesktopOsType) {
+\t\t\tt.Fatalf("client OS type = %d, want Windows10 (16)", body.GetClientOsType())
 \t\t}
 \t\tif !body.GetSupportsRateLimitResponse() {
 \t\t\tt.Fatal("supports rate limit response is false")
@@ -356,7 +356,7 @@ def main() -> int:
 \t\t\tt.Fatalf("machine ID = %q, want JavaSteam Android fallback", string(body.MachineId))
 \t\t}
 """,
-            "Android JavaSteam CM logon metadata assertions",
+            "desktop-compatible CM logon metadata assertions",
         )
 
     if "func TestChronixSetGamesPlayedBuildsClientGamesPlayedMessage" not in test_content:

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.20 Release — Android CM desktop-profile compatibility (2026-12-29)
+
+- Align the Android CM logon OS field with the known-working Chronix SteamKit2 client profile: `EOSType.Windows10 (16)`.
+- Keep the Android token-authentication flow, JavaSteam-compatible Android session metadata, and selected-AppID `ClientGamesPlayed` payload unchanged.
+- Add a regression assertion for the CM OS field. Windows helper source and Windows release assets remain untouched.
+- This verifies the outgoing logon/protobuf data and Android build; Steam does not provide an acknowledgement that playtime was credited.
+
 ## v1.10 Release — Android Steam CM logon parity (2026-12-29)
 
 - Restore EOSType.AndroidUnknown (-500), matching the working JavaSteam/Idle Daddy Android client.
