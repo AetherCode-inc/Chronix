@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.10 Beta — Desktop Steam CM presence compatibility (2026-12-29)
+
+- Fix the Android Steam CM logon profile to match the working desktop SteamKit2 client: advertise EOSType.Windows10 (16), not EOSType.AndroidUnknown (-500). The previous Android-specific identity was a material protocol difference from the known working Windows path.
+- Keep the client package version and rate-limit response metadata, the authenticated-session gate, and the ClientGamesPlayed AppID payload unchanged.
+- Preserve the existing foreground-service behavior and stop-time notification.
+- Add a regression assertion that the generated CM logon packet uses the desktop Windows OS value.
+- Keep all Windows application/helper sources and Windows release assets unchanged.
+
 ## v1.00 Release — Android playtime session and notification fixes (2026-12-29)
 
 - Match Steam CM logon metadata used by SteamKit2: identify the Android client OS, include client package version 1771, and advertise rate-limit response support.

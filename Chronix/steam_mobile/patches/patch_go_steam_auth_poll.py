@@ -201,7 +201,7 @@ def main() -> int:
         "Steam auth HTTP client call",
     )
 
-    # SteamKit2 supplies CM client metadata; identify this connection as Android.
+    # Match the desktop SteamKit2 presence client: use a desktop Windows OS type.
     logon_content = replace_once(
         logon_content,
         """\tlanguage := "english"
@@ -211,9 +211,9 @@ def main() -> int:
 """,
         """\tlanguage := "english"
 \tprotocolVersion := uint32(MsgClientLogon_CurrentProtocol)
-\t// Match SteamKit2's Android CM client metadata.
+\t// Match the working Windows SteamKit2 client's desktop OS profile.
 \tclientPackageVersion := uint32(1771)
-\tclientOsTypeValue := int32(-500) // EOSType.AndroidUnknown
+\tclientOsTypeValue := int32(16) // EOSType.Windows10
 \tclientOsType := uint32(clientOsTypeValue)
 \tsupportsRateLimitResponse := true
 \trememberPassword := details.ShouldRememberPassword
@@ -256,7 +256,7 @@ def main() -> int:
         raise SystemExit(f"go-steam auth tests were not found: {test_source}")
     test_source.chmod(test_source.stat().st_mode | 0o200)
     test_content = test_source.read_text(encoding="utf-8")
-    if "AndroidUnknown (-500)" not in test_content:
+    if "Windows10 (16)" not in test_content:
         test_content = replace_once(
             test_content,
             """\t\tif body.GetPassword() != "" {
@@ -269,15 +269,15 @@ def main() -> int:
 \t\tif body.GetClientPackageVersion() != 1771 {
 \t\t\tt.Fatalf("client package version = %d, want 1771", body.GetClientPackageVersion())
 \t\t}
-\t\texpectedAndroidOsType := int32(-500)
-\t\tif body.GetClientOsType() != uint32(expectedAndroidOsType) {
-\t\t\tt.Fatalf("client OS type = %d, want AndroidUnknown (-500)", body.GetClientOsType())
+\t\texpectedDesktopOsType := int32(16)
+\t\tif body.GetClientOsType() != uint32(expectedDesktopOsType) {
+\t\t\tt.Fatalf("client OS type = %d, want Windows10 (16)", body.GetClientOsType())
 \t\t}
 \t\tif !body.GetSupportsRateLimitResponse() {
 \t\t\tt.Fatal("supports rate limit response is false")
 \t\t}
 """,
-            "Android CM logon metadata assertions",
+            "Desktop Steam CM logon metadata assertions",
         )
 
     if "func TestChronixSetGamesPlayedBuildsClientGamesPlayedMessage" not in test_content:
@@ -427,7 +427,7 @@ func TestAuthSessionPollingRotatesClientIDForRenewedChallenge(t *testing.T) {
     )
     print(
         "Patched go-steam: 480 Steam Guard polls, transient HTTP retries, "
-        "challenge client_id rotation, Android CM metadata, ClientGamesPlayed protobuf coverage, "
+        "challenge client_id rotation, desktop Steam CM metadata, ClientGamesPlayed protobuf coverage, "
         "early SteamID, and Steam Guard progress callbacks."
     )
     return 0
