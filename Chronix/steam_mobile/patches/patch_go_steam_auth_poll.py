@@ -213,7 +213,8 @@ def main() -> int:
 \tprotocolVersion := uint32(MsgClientLogon_CurrentProtocol)
 \t// Match SteamKit2's Android CM client metadata.
 \tclientPackageVersion := uint32(1771)
-\tclientOsType := uint32(int32(-500)) // EOSType.AndroidUnknown
+\tclientOsTypeValue := int32(-500) // EOSType.AndroidUnknown
+\tclientOsType := uint32(clientOsTypeValue)
 \tsupportsRateLimitResponse := true
 \trememberPassword := details.ShouldRememberPassword
 \tlogon := &CMsgClientLogon{
@@ -268,7 +269,8 @@ def main() -> int:
 \t\tif body.GetClientPackageVersion() != 1771 {
 \t\t\tt.Fatalf("client package version = %d, want 1771", body.GetClientPackageVersion())
 \t\t}
-\t\tif body.GetClientOsType() != uint32(int32(-500)) {
+\t\texpectedAndroidOsType := int32(-500)
+\t\tif body.GetClientOsType() != uint32(expectedAndroidOsType) {
 \t\t\tt.Fatalf("client OS type = %d, want AndroidUnknown (-500)", body.GetClientOsType())
 \t\t}
 \t\tif !body.GetSupportsRateLimitResponse() {
