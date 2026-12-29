@@ -273,13 +273,14 @@ jobs:
           sed -i 's/android:label="chronix"/android:label="Chronix"/' "$MANIFEST"
           python3 - "$MANIFEST" <<'PY'
           import sys
+          from pathlib import Path
           import xml.etree.ElementTree as ET
           path = sys.argv[1]
           ET.register_namespace('android', 'http://schemas.android.com/apk/res/android')
           tree = ET.parse(path)
           root = tree.getroot()
           android = '{http://schemas.android.com/apk/res/android}'
-          required = ('INTERNET', 'POST_NOTIFICATIONS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'RECEIVE_BOOT_COMPLETED', 'WAKE_LOCK')
+          required = ('INTERNET', 'POST_NOTIFICATIONS', 'REQUEST_INSTALL_PACKAGES', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'RECEIVE_BOOT_COMPLETED', 'WAKE_LOCK')
           existing = {node.get(android + 'name') for node in root.findall('uses-permission')}
           for permission in required:
               name = 'android.permission.' + permission
@@ -290,6 +291,21 @@ jobs:
           app = root.find('application')
           if app is None:
               raise SystemExit('Android manifest has no application element')
+
+          provider_name = 'androidx.core.content.FileProvider'
+          provider = next((node for node in app.findall('provider') if node.get(android + 'name') == provider_name), None)
+          if provider is None:
+              provider = ET.SubElement(app, 'provider')
+          provider.set(android + 'name', provider_name)
+          provider.set(android + 'authorities', '${applicationId}.fileprovider')
+          provider.set(android + 'exported', 'false')
+          provider.set(android + 'grantUriPermissions', 'true')
+          paths_meta = next((node for node in provider.findall('meta-data') if node.get(android + 'name') == 'android.support.FILE_PROVIDER_PATHS'), None)
+          if paths_meta is None:
+              paths_meta = ET.SubElement(provider, 'meta-data')
+          paths_meta.set(android + 'name', 'android.support.FILE_PROVIDER_PATHS')
+          paths_meta.set(android + 'resource', '@xml/chronix_file_paths')
+
           service_name = 'com.chronix.chronix.ChronixBackgroundService'
           service = next((node for node in app.findall('service') if node.get(android + 'name') == service_name), None)
           if service is None:
@@ -320,7 +336,16 @@ jobs:
                   action.set(android + 'name', action_name)
           tree.write(path, encoding='utf-8', xml_declaration=True)
           ET.parse(path)
-          from pathlib import Path
+          xml_dir = Path('android/app/src/main/res/xml')
+          xml_dir.mkdir(parents=True, exist_ok=True)
+          (xml_dir / 'chronix_file_paths.xml').write_text(
+              """<?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <cache-path name="chronix_updates" path="chronix_updates/" />
+          </paths>
+          """,
+              encoding='utf-8',
+          )
           package_dir = Path('android/app/src/main/kotlin/com/chronix/chronix')
           package_dir.mkdir(parents=True, exist_ok=True)
           (package_dir / 'ChronixSteamSessionStore.kt').write_text(r'''package com.chronix.chronix
@@ -508,9 +533,14 @@ jobs:
           (package_dir / 'MainActivity.kt').write_text(r'''package com.chronix.chronix
           
           import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
           import android.os.Handler
           import android.os.Looper
+          import android.provider.Settings
+          import androidx.core.content.FileProvider
           import androidx.core.content.ContextCompat
+          import java.io.File
           import com.chronix.steambridge.SteamBridge
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
@@ -531,6 +561,70 @@ jobs:
                   super.configureFlutterEngine(flutterEngine)
                   val messenger = flutterEngine.dartExecutor.binaryMessenger
           
+                  MethodChannel(messenger, "com.chronix/updater")
+                      .setMethodCallHandler { call, result ->
+                          try {
+                              when (call.method) {
+                                  "getUpdateDirectory" -> {
+                                      val directory = File(cacheDir, "chronix_updates")
+                                      if (!directory.exists() && !directory.mkdirs()) {
+                                          throw IllegalStateException("Could not create update cache directory.")
+                                      }
+                                      result.success(directory.absolutePath)
+                                  }
+                                  "canInstallPackages" -> {
+                                      result.success(
+                                          Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                                              packageManager.canRequestPackageInstalls()
+                                      )
+                                  }
+                                  "requestInstallPermission" -> {
+                                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                          !packageManager.canRequestPackageInstalls()) {
+                                          startActivity(
+                                              Intent(
+                                                  Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                  Uri.parse("package:$packageName")
+                                              )
+                                          )
+                                          result.success(false)
+                                      } else {
+                                          result.success(true)
+                                      }
+                                  }
+                                  "installApk" -> {
+                                      val rawPath = call.argument<String>("path")
+                                      if (rawPath.isNullOrBlank()) {
+                                          result.error("UPDATE_PATH_MISSING", "APK path is missing.", null)
+                                          return@setMethodCallHandler
+                                      }
+                                      val updateRoot = File(cacheDir, "chronix_updates").canonicalFile
+                                      val apk = File(rawPath).canonicalFile
+                                      if (!apk.isFile ||
+                                          !apk.path.startsWith(updateRoot.path + File.separator)) {
+                                          result.error("UPDATE_FILE_INVALID", "APK is not inside the Chronix update cache.", null)
+                                          return@setMethodCallHandler
+                                      }
+                                      val uri = FileProvider.getUriForFile(
+                                          this,
+                                          "$packageName.fileprovider",
+                                          apk
+                                      )
+                                      val installerIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                                          setDataAndType(uri, "application/vnd.android.package-archive")
+                                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      }
+                                      startActivity(installerIntent)
+                                      result.success(true)
+                                  }
+                                  else -> result.notImplemented()
+                              }
+                          } catch (error: Exception) {
+                              result.error("UPDATE_FAILED", error.message, null)
+                          }
+                      }
+
                   MethodChannel(messenger, "com.chronix/background")
                       .setMethodCallHandler { call, result ->
                           when (call.method) {
@@ -1029,7 +1123,17 @@ jobs:
             echo "CHRONIX_AUTH_BASE_URL must be an HTTPS URL." >&2
             exit 1
           fi
-          flutter build apk --release --dart-define="CHRONIX_AUTH_BASE_URL=$CHRONIX_AUTH_BASE_URL"
+          RAW_APP_VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -n 1 | tr -d '"')"
+          RAW_APP_VERSION="${RAW_APP_VERSION%%+*}"
+          IFS='.' read -r APP_MAJOR APP_MINOR APP_PATCH <<< "$RAW_APP_VERSION"
+          if [[ -z "$APP_MAJOR" || -z "$APP_MINOR" || -z "$APP_PATCH" ]]; then
+            echo "Invalid Flutter version in pubspec.yaml: $RAW_APP_VERSION" >&2
+            exit 1
+          fi
+          APP_DISPLAY_VERSION="$(printf '%d.%02d' "$APP_MAJOR" "$APP_MINOR")"
+          flutter build apk --release \
+            --dart-define="CHRONIX_AUTH_BASE_URL=$CHRONIX_AUTH_BASE_URL" \
+            --dart-define="CHRONIX_VERSION=$APP_DISPLAY_VERSION"
           APK="$CHRONIX_PROJECT_ROOT/build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK"
           cp "$APK" "$RUNNER_TEMP/Chronix-Android-universal.apk"

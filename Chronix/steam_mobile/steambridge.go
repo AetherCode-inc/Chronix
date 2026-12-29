@@ -118,6 +118,26 @@ func (b *SteamBridge) run(
 			Password:               password,
 			DeviceFriendlyName:     "Chronix Android",
 			ShouldRememberPassword: rememberSession,
+			OnSteamID: func(steamID uint64) {
+				b.emit(map[string]any{
+					"type": "account",
+					"steamId": fmt.Sprintf("%d", steamID),
+				})
+			},
+			AuthProgress: func(stage string) {
+				switch stage {
+				case "steam_guard_challenge_renewed":
+					b.emit(map[string]any{
+						"type": "mobile_confirmation_required",
+						"message": "Steam Guard обновил запрос входа. Проверь Steam Mobile и подтверди актуальный запрос.",
+					})
+				case "steam_guard_remote_interaction":
+					b.emit(map[string]any{
+						"type": "status",
+						"message": "Steam Guard получил ответ от устройства. Проверяем результат входа…",
+					})
+				}
+			},
 		}
 		details.ConfirmSteamGuard = func(
 			guardCtx context.Context,
@@ -130,7 +150,7 @@ func (b *SteamBridge) run(
 					unified.EAuthSessionGuardType_k_EAuthSessionGuardType_EmailConfirmation:
 					b.emit(map[string]any{
 						"type": "mobile_confirmation_required",
-						"message": "Открой Steam Mobile и подтверди запрос входа. Не закрывай Chronix.",
+						"message": "Запрос отправлен в Steam Guard. Открой Steam Mobile и подтверди вход. Не закрывай Chronix.",
 					})
 					return "", confirmation.Type, nil
 				}

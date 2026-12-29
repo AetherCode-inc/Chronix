@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'models/game_entry.dart';
+import 'services/app_update_service.dart';
 import 'services/auth_service.dart';
 import 'services/steam_presence_service.dart';
 
@@ -94,6 +95,7 @@ class ChronixHomePage extends StatefulWidget {
 
 class _ChronixHomePageState extends State<ChronixHomePage> {
   static const MethodChannel _androidBackgroundChannel = MethodChannel('com.chronix/background');
+  static const MethodChannel _androidUpdaterChannel = MethodChannel('com.chronix/updater');
   static const String _authBaseUrl = String.fromEnvironment(
     'CHRONIX_AUTH_BASE_URL',
     defaultValue: '',
@@ -111,6 +113,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   static const int _maxConcurrentGames = 32;
 
   final AuthService _auth = AuthService();
+  final AppUpdateService _updateService = AppUpdateService();
   late final SteamPresenceService _presence = SteamPresenceService(
     helperProvider: _auth.verifiedSteamHelper,
     onDisconnected: (message) {
@@ -154,6 +157,14 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
   Timer? _statsTimer;
   bool _statsCheckpointInFlight = false;
   bool _statsResetInProgress = false;
+  
+  ChronixUpdate? _availableUpdate;
+  String? _downloadedUpdatePath;
+  String? _updateStatus;
+  bool _checkingForUpdates = false;
+  bool _downloadingUpdate = false;
+  int _updateBytesReceived = 0;
+  int _updateBytesTotal = 0;
 
   bool get _isEnglish => _language == 'en';
 
@@ -186,6 +197,7 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
       unawaited(_presence.close());
     }
     _auth.dispose();
+    _updateService.dispose();
     super.dispose();
   }
 
@@ -854,12 +866,20 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
         rememberSession: _rememberSteamSession,
         onStatus: (message) {
           if (!mounted) return;
-          if (message.toLowerCase().contains('steam mobile')) {
+          final lowerMessage = message.toLowerCase();
+          if (lowerMessage.contains('ответ от устройства') ||
+              lowerMessage.contains('remote interaction')) {
             authProgress.value = _tr(
-              'Ожидание подтверждения входа через Steam Guard',
-              'Waiting for Steam Guard sign-in approval',
+              'Steam Guard получил ответ. Проверяем результат входа…',
+              'Steam Guard received a response. Checking sign-in…',
             );
-          } else if (message.toLowerCase().contains('запрос входа отправлен')) {
+          } else if (lowerMessage.contains('steam mobile') ||
+              lowerMessage.contains('steam guard')) {
+            authProgress.value = _tr(
+              'Запрос отправлен в Steam Guard. Открой Steam Mobile и подтверди вход.',
+              'Steam Guard request sent. Open Steam Mobile and approve the sign-in.',
+            );
+          } else if (lowerMessage.contains('запрос входа отправлен')) {
             authProgress.value = _tr('Ожидание ответа Steam', 'Waiting for Steam response');
           } else {
             authProgress.value = _tr('Подключение к Steam', 'Connecting to Steam');
@@ -1693,6 +1713,158 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
     );
   }
 
+  Future<void> _checkForAndroidUpdates(void Function() refreshSheet) async {
+    if (_checkingForUpdates || _downloadingUpdate) return;
+    setState(() {
+      _checkingForUpdates = true;
+      _updateStatus = _tr('Проверяем GitHub Releases…', 'Checking GitHub Releases…');
+    });
+    refreshSheet();
+
+    try {
+      final update = await _updateService.checkForUpdates();
+      if (!mounted) return;
+      setState(() {
+        _availableUpdate = update;
+        _downloadedUpdatePath = null;
+        _updateStatus = update == null
+            ? _tr('Установлена последняя версия Chronix.', 'Chronix is up to date.')
+            : _tr('Найдена новая версия. APK можно скачать здесь.', 'A new version is available. Download the APK here.');
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _availableUpdate = null;
+        _updateStatus = _tr(
+          'Не удалось проверить обновления: ${_cleanError(error)}',
+          'Could not check for updates: ${_cleanError(error)}',
+        );
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _checkingForUpdates = false);
+        refreshSheet();
+      }
+    }
+  }
+
+  Future<void> _downloadOrInstallAndroidUpdate(void Function() refreshSheet) async {
+    final update = _availableUpdate;
+    if (update == null || _downloadingUpdate) return;
+    final existingPath = _downloadedUpdatePath;
+    if (existingPath != null && await File(existingPath).exists()) {
+      await _installDownloadedAndroidUpdate(refreshSheet);
+      return;
+    }
+
+    setState(() {
+      _downloadingUpdate = true;
+      _updateBytesReceived = 0;
+      _updateBytesTotal = 0;
+      _updateStatus = _tr('Скачиваем Chronix ${update.version}…', 'Downloading Chronix ${update.version}…');
+    });
+    refreshSheet();
+
+    var lastProgressUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+    try {
+      final path = await _updateService.downloadUpdate(
+        update,
+        onProgress: (received, total) {
+          final now = DateTime.now();
+          if (now.difference(lastProgressUpdate).inMilliseconds < 250 &&
+              (total <= 0 || received < total)) {
+            return;
+          }
+          lastProgressUpdate = now;
+          if (!mounted) return;
+          setState(() {
+            _updateBytesReceived = received;
+            _updateBytesTotal = total;
+          });
+          refreshSheet();
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloadedUpdatePath = path;
+        _updateStatus = _tr(
+          'APK скачан и проверен. Открой системное окно установки.',
+          'APK downloaded and verified. Continue in the Android installer.',
+        );
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _updateStatus = _tr(
+          'Не удалось скачать обновление: ${_cleanError(error)}',
+          'Update download failed: ${_cleanError(error)}',
+        );
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _downloadingUpdate = false);
+        refreshSheet();
+      }
+    }
+
+    if (mounted && _downloadedUpdatePath != null) {
+      await _installDownloadedAndroidUpdate(refreshSheet);
+    }
+  }
+
+  Future<void> _installDownloadedAndroidUpdate(void Function() refreshSheet) async {
+    final path = _downloadedUpdatePath;
+    if (path == null || !await File(path).exists()) {
+      if (!mounted) return;
+      setState(() {
+        _downloadedUpdatePath = null;
+        _updateStatus = _tr('APK не найден. Скачай обновление ещё раз.', 'APK not found. Download the update again.');
+      });
+      refreshSheet();
+      return;
+    }
+
+    try {
+      final canInstall =
+          await _androidUpdaterChannel.invokeMethod<bool>('canInstallPackages') ?? false;
+      if (!canInstall) {
+        await _androidUpdaterChannel.invokeMethod<bool>('requestInstallPermission');
+        if (!mounted) return;
+        setState(() {
+          _updateStatus = _tr(
+            'Разреши Chronix устанавливать обновления в системных настройках, вернись сюда и нажми «Установить обновление».',
+            'Allow Chronix to install updates in Android settings, return here, and tap “Install update”.',
+          );
+        });
+        refreshSheet();
+        return;
+      }
+
+      await _androidUpdaterChannel.invokeMethod<bool>('installApk', {'path': path});
+      if (!mounted) return;
+      setState(() {
+        _updateStatus = _tr('Открыто системное окно установки Android.', 'Android system installer opened.');
+      });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _updateStatus = _tr(
+          'Не удалось открыть установщик: ${error.message ?? error.code}',
+          'Could not open installer: ${error.message ?? error.code}',
+        );
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _updateStatus = _tr(
+          'Ошибка установки: ${_cleanError(error)}',
+          'Install error: ${_cleanError(error)}',
+        );
+      });
+    }
+    refreshSheet();
+  }
+
   Future<void> _showAndroidSettings() async {
     if (!Platform.isAndroid) return;
     await showModalBottomSheet<void>(
@@ -1708,9 +1880,10 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
             padding: EdgeInsets.fromLTRB(
               20, 18, 20, 24 + MediaQuery.of(context).viewInsets.bottom,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
@@ -1727,6 +1900,110 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                     ),
                   ],
                 ),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0C1120),
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: const Color(0xFF30384D)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.system_update_alt_rounded, color: ChronixApp.accent, size: 19),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              _tr('Обновления Chronix', 'Chronix updates'),
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Text(
+                            'v${_updateService.currentVersion}',
+                            style: const TextStyle(color: Color(0xFF9EA8BD), fontSize: 11),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _updateStatus ?? _tr(
+                          'Проверяй новые версии прямо здесь.',
+                          'Check for new versions here.',
+                        ),
+                        style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 11, height: 1.4),
+                      ),
+                      if (_downloadingUpdate) ...[
+                        const SizedBox(height: 10),
+                        LinearProgressIndicator(
+                          value: _updateBytesTotal > 0
+                              ? (_updateBytesReceived / _updateBytesTotal).clamp(0.0, 1.0).toDouble()
+                              : null,
+                          color: ChronixApp.accent,
+                          backgroundColor: const Color(0xFF30384D),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          _updateBytesTotal > 0
+                              ? '${(_updateBytesReceived / (1024 * 1024)).toStringAsFixed(1)} / ${(_updateBytesTotal / (1024 * 1024)).toStringAsFixed(1)} MB'
+                              : '${(_updateBytesReceived / (1024 * 1024)).toStringAsFixed(1)} MB',
+                          style: const TextStyle(color: Color(0xFF9EA8BD), fontSize: 10),
+                        ),
+                      ],
+                      if (_availableUpdate != null) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          _tr(
+                            'Доступна версия ${_availableUpdate!.version}',
+                            'Version ${_availableUpdate!.version} is available',
+                          ),
+                          style: const TextStyle(
+                            color: Color(0xFFD8CCFF),
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _checkingForUpdates || _downloadingUpdate
+                            ? null
+                            : () => _checkForAndroidUpdates(() {
+                              if (sheetContext.mounted) setSheetState(() {});
+                            }),
+                        icon: _checkingForUpdates
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.refresh_rounded, size: 18),
+                        label: Text(_checkingForUpdates
+                            ? _tr('Проверяем…', 'Checking…')
+                            : _tr('Проверить обновления', 'Check for updates')),
+                      ),
+                      if (_availableUpdate != null) ...[
+                        const SizedBox(height: 4),
+                        FilledButton.icon(
+                          onPressed: _downloadingUpdate
+                              ? null
+                              : () => _downloadOrInstallAndroidUpdate(
+                                  () {
+                              if (sheetContext.mounted) setSheetState(() {});
+                            },
+                                ),
+                          icon: _downloadingUpdate
+                              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                              : Icon(_downloadedUpdatePath == null
+                                  ? Icons.download_rounded
+                                  : Icons.system_update_alt_rounded),
+                          label: Text(_downloadedUpdatePath == null
+                              ? _tr('Скачать и установить', 'Download and install')
+                              : _tr('Установить обновление', 'Install update')),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
                 const Divider(color: Color(0xFF30384D)),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
@@ -1791,7 +2068,8 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
                   ),
                   activeColor: ChronixApp.accent,
                 ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

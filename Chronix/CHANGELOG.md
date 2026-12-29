@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.80 Beta — Android Steam Guard recovery and in-app updates (2026-12-29)
+
+- Add an in-app Android update checker that discovers newer Beta/stable APKs from GitHub Releases, downloads them into the app cache, verifies the published SHA-256 digest when available, and hands installation to Android's system package installer after explicit user permission.
+- Restore a remembered Android Steam account from local secure storage without blocking app startup on a network login attempt; reconnect only when the user starts a session or an active background service needs recovery.
+- Preserve the remembered refresh token when Steam is temporarily unavailable instead of clearing it during startup.
+- Serialize native Steam authentication events so account identity and refresh-token storage complete before the sign-in UI is released.
+- Capture the SteamID from the modern Steam auth session before CM logon, so a valid confirmed account can be restored even if the subsequent CM connection is delayed.
+- Track Steam Guard challenge rotation and remote interaction; update the active client ID during polling and give the Android progress dialog explicit request-sent and response-received states.
+- Keep Windows source, SteamKit2 helper, and Windows release assets unchanged.
+
 ## v0.70 Beta — Android Steam sign-in network resilience (2026-12-29)
 
 - Improve Android Steam Guard sign-in reliability with bounded per-request timeouts and retries for transient Steam authentication API network/server failures.

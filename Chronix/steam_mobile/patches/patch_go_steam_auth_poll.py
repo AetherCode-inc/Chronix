@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch the pinned go-steam dependency for resilient Steam Guard polling on Android."""
+"""Patch the pinned go-steam dependency for Android Steam Guard/network recovery."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,8 +8,7 @@ import sys
 
 RETRY_HELPER = r"""
 // doAuthRequestWithRetry applies a bounded timeout to each Steam auth HTTP
-// request and retries transient network/server failures. VPN routes can briefly
-// lose DNS or a Steam API path while the device itself remains online.
+// request and retries transient network/server failures, including VPN hiccups.
 func doAuthRequestWithRetry(ctx context.Context, client *http.Client, request *http.Request) (*http.Response, error) {
 	boundedClient := *client
 	if boundedClient.Timeout <= 0 || boundedClient.Timeout > 20*time.Second {
@@ -75,6 +74,17 @@ func doAuthRequestWithRetry(ctx context.Context, client *http.Client, request *h
 """
 
 
+def replace_once(content: str, old: str, new: str, description: str) -> str:
+    count = content.count(old)
+    if count == 0:
+        if new in content:
+            return content
+        raise SystemExit(f"Could not locate {description}; refusing an unverified go-steam patch.")
+    if count != 1:
+        raise SystemExit(f"Found {count} copies of {description}; refusing an ambiguous go-steam patch.")
+    return content.replace(old, new)
+
+
 def main() -> int:
     project_root = Path(__file__).resolve().parents[1]
     module_copy = project_root / ".go-steam"
@@ -94,41 +104,213 @@ def main() -> int:
             ignore=shutil.ignore_patterns(".git"),
         )
 
-    source = module_copy / "auth_session.go"
-    if not source.is_file():
-        raise SystemExit(f"go-steam auth source was not found: {source}")
+    auth_source = module_copy / "auth_session.go"
+    details_source = module_copy / "logon-details.go"
+    for source in (auth_source, details_source):
+        if not source.is_file():
+            raise SystemExit(f"Required go-steam source was not found: {source}")
+        source.chmod(source.stat().st_mode | 0o200)
 
-    # The upstream module cache is read-only; CI needs a writable local copy.
-    source.chmod(source.stat().st_mode | 0o200)
-    content = source.read_text(encoding="utf-8")
+    auth_content = auth_source.read_text(encoding="utf-8")
+    details_content = details_source.read_text(encoding="utf-8")
 
-    old_attempts = "maxPollAttempts           = 10"
-    new_attempts = "maxPollAttempts           = 480"
-    if new_attempts not in content:
-        if content.count(old_attempts) != 1:
-            raise SystemExit(
-                "Unexpected go-steam auth_session.go version; "
-                "refusing to apply the verified Steam Guard polling patch."
-            )
-        content = content.replace(old_attempts, new_attempts)
+    # Steam may rotate an expired mobile challenge. PollAuthSessionStatus then
+    # supplies a new client_id and challenge URL; all subsequent polls must use it.
+    auth_content = replace_once(
+        auth_content,
+        "maxPollAttempts           = 10",
+        "maxPollAttempts           = 480",
+        "Steam Guard polling limit",
+    )
 
-    old_call = "httpResp, err := a.authServiceClient().Do(httpReq)"
-    new_call = "httpResp, err := doAuthRequestWithRetry(ctx, a.authServiceClient(), httpReq)"
-    if new_call not in content:
-        if content.count(old_call) != 1:
-            raise SystemExit(
-                "Unexpected go-steam auth HTTP call; "
-                "refusing to apply the VPN-resilience patch."
-            )
-        content = content.replace(old_call, new_call)
+    if "if details.OnSteamID != nil" not in auth_content:
+        auth_content = replace_once(
+            auth_content,
+            "\tconfirmations, err := a.submitAvailableSteamGuardCode(ctx, beginResp, details)",
+            """\tif details.OnSteamID != nil && beginResp.GetSteamid() != 0 {
+\t\tdetails.OnSteamID(beginResp.GetSteamid())
+\t}
+\tconfirmations, err := a.submitAvailableSteamGuardCode(ctx, beginResp, details)""",
+            "initial auth SteamID callback",
+        )
 
-    if "func doAuthRequestWithRetry(" not in content:
-        marker = "func (a *Auth) authServiceCall"
-        if content.count(marker) != 1:
-            raise SystemExit("Could not locate authServiceCall for retry helper insertion.")
-        content = content.replace(marker, RETRY_HELPER + marker)
+    if "clientID := beginResp.GetClientId()" not in auth_content:
+        auth_content = replace_once(
+            auth_content,
+            "\tfor attempt := range maxPollAttempts {",
+            """\tclientID := beginResp.GetClientId()
+\tlastChallengeURL := ""
+\tremoteInteractionReported := false
+\tfor attempt := range maxPollAttempts {""",
+            "Steam Guard polling loop",
+        )
+    auth_content = replace_once(
+        auth_content,
+        "ClientId:  uint64Ptr(beginResp.GetClientId()),",
+        "ClientId:  uint64Ptr(clientID),",
+        "poll client_id",
+    )
 
-    source.write_text(content, encoding="utf-8")
+    poll_response_anchor = """\t\tif err := a.authServiceCall(ctx, http.MethodPost, "PollAuthSessionStatus", &CAuthentication_PollAuthSessionStatus_Request{
+\t\t\tClientId:  uint64Ptr(clientID),
+\t\t\tRequestId: beginResp.GetRequestId(),
+\t\t}, pollResp); err != nil {
+\t\t\treturn "", err
+\t\t}
+"""
+    poll_response_addition = poll_response_anchor + """\t\tchallengeChanged := false
+\t\tif rotatedClientID := pollResp.GetNewClientId(); rotatedClientID != 0 && rotatedClientID != clientID {
+\t\t\tclientID = rotatedClientID
+\t\t\tchallengeChanged = true
+\t\t}
+\t\tif challengeURL := pollResp.GetNewChallengeUrl(); challengeURL != "" && challengeURL != lastChallengeURL {
+\t\t\tlastChallengeURL = challengeURL
+\t\t\tchallengeChanged = true
+\t\t}
+\t\tif challengeChanged && details.AuthProgress != nil {
+\t\t\tdetails.AuthProgress("steam_guard_challenge_renewed")
+\t\t}
+\t\tif pollResp.GetHadRemoteInteraction() && !remoteInteractionReported {
+\t\t\tremoteInteractionReported = true
+\t\t\tif details.AuthProgress != nil {
+\t\t\t\tdetails.AuthProgress("steam_guard_remote_interaction")
+\t\t\t}
+\t\t}
+"""
+    if "if rotatedClientID := pollResp.GetNewClientId();" not in auth_content:
+        auth_content = replace_once(
+            auth_content,
+            poll_response_anchor,
+            poll_response_addition,
+            "Steam Guard poll response handling",
+        )
+
+    if "func doAuthRequestWithRetry(" not in auth_content:
+        auth_content = replace_once(
+            auth_content,
+            "func (a *Auth) authServiceCall",
+            RETRY_HELPER + "func (a *Auth) authServiceCall",
+            "auth HTTP retry helper insertion point",
+        )
+    auth_content = replace_once(
+        auth_content,
+        "httpResp, err := a.authServiceClient().Do(httpReq)",
+        "httpResp, err := doAuthRequestWithRetry(ctx, a.authServiceClient(), httpReq)",
+        "Steam auth HTTP client call",
+    )
+
+    # Add optional hooks without changing the existing go-steam public behavior.
+    if "OnSteamID func(uint64)" not in details_content:
+        details_content = replace_once(
+            details_content,
+            "\t// ShouldRememberPassword requests a persistent login token.",
+            """\t// OnSteamID reports the account identity as soon as Steam creates the auth session.
+\t// This allows the host UI to persist the identity before the CM websocket logon.
+\tOnSteamID func(uint64)
+
+\t// AuthProgress reports progress signals from Steam Guard polling.
+\tAuthProgress func(string)
+
+\t// ShouldRememberPassword requests a persistent login token.""",
+            "LogOnDetails authentication callbacks",
+        )
+
+    test_source = module_copy / "auth_session_test.go"
+    if not test_source.is_file():
+        raise SystemExit(f"go-steam auth tests were not found: {test_source}")
+    test_source.chmod(test_source.stat().st_mode | 0o200)
+    test_content = test_source.read_text(encoding="utf-8")
+    if "func TestAuthSessionPollingRotatesClientIDForRenewedChallenge" not in test_content:
+        test_content += r'''
+
+// TestAuthSessionPollingRotatesClientIDForRenewedChallenge verifies that an
+// expired Steam Guard push challenge is replaced by the server-provided client ID.
+func TestAuthSessionPollingRotatesClientIDForRenewedChallenge(t *testing.T) {
+	pollCount := 0
+	var steamID uint64
+	var progress []string
+	server := newAuthServiceTestServer(t, func(t *testing.T, name string, r *http.Request) protobuf.Message {
+		switch name {
+		case "GetPasswordRSAPublicKey":
+			readAuthRequest(t, r, new(unified.CAuthentication_GetPasswordRSAPublicKey_Request))
+			return authRSAPublicKeyResponse(t)
+		case "BeginAuthSessionViaCredentials":
+			readAuthRequest(t, r, new(unified.CAuthentication_BeginAuthSessionViaCredentials_Request))
+			return &unified.CAuthentication_BeginAuthSessionViaCredentials_Response{
+				ClientId:  uint64Ptr(42),
+				RequestId: []byte("guard-request"),
+				Steamid:   uint64Ptr(76561198000000000),
+				AllowedConfirmations: []*unified.CAuthentication_AllowedConfirmation{
+					{ConfirmationType: guardTypePtr(unified.EAuthSessionGuardType_k_EAuthSessionGuardType_DeviceConfirmation)},
+				},
+			}
+		case "PollAuthSessionStatus":
+			request := new(unified.CAuthentication_PollAuthSessionStatus_Request)
+			readAuthRequest(t, r, request)
+			if string(request.GetRequestId()) != "guard-request" {
+				t.Fatalf("request id = %q", request.GetRequestId())
+			}
+			pollCount++
+			if pollCount == 1 {
+				if request.GetClientId() != 42 {
+					t.Fatalf("first client id = %d, want 42", request.GetClientId())
+				}
+				return &unified.CAuthentication_PollAuthSessionStatus_Response{
+					NewClientId:      uint64Ptr(99),
+					NewChallengeUrl:  stringPtr("https://steamcommunity.com/guard/new"),
+					HadRemoteInteraction: boolPtr(true),
+				}
+			}
+			if request.GetClientId() != 99 {
+				t.Fatalf("rotated client id = %d, want 99", request.GetClientId())
+			}
+			return &unified.CAuthentication_PollAuthSessionStatus_Response{
+				RefreshToken: stringPtr("confirmed-refresh-token"),
+			}
+		default:
+			t.Fatalf("unexpected auth method %q", name)
+			return nil
+		}
+	})
+	defer server.Close()
+
+	auth := &Auth{
+		authServiceBaseURL:      server.URL + "/",
+		authServiceHTTPClient: server.Client(),
+	}
+	token, err := auth.getAccessTokenViaCredentials(context.Background(), &LogOnDetails{
+		Username: "alice",
+		Password: "password",
+		OnSteamID: func(value uint64) {
+			steamID = value
+		},
+		AuthProgress: func(stage string) {
+			progress = append(progress, stage)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "confirmed-refresh-token" {
+		t.Fatalf("token = %q", token)
+	}
+	if steamID != 76561198000000000 {
+		t.Fatalf("SteamID callback = %d", steamID)
+	}
+	if pollCount != 2 {
+		t.Fatalf("poll count = %d, want 2", pollCount)
+	}
+	if len(progress) != 2 ||
+		progress[0] != "steam_guard_challenge_renewed" ||
+		progress[1] != "steam_guard_remote_interaction" {
+		t.Fatalf("progress callbacks = %#v", progress)
+	}
+}
+'''
+    test_source.write_text(test_content, encoding="utf-8")
+
+    auth_source.write_text(auth_content, encoding="utf-8")
+    details_source.write_text(details_content, encoding="utf-8")
     subprocess.run(
         [
             "go",
@@ -140,8 +322,8 @@ def main() -> int:
         check=True,
     )
     print(
-        "Using a local go-steam copy with 480 Steam Guard polls, "
-        "20-second per-request timeout, and bounded network/server retries."
+        "Patched go-steam: 480 Steam Guard polls, transient HTTP retries, "
+        "challenge client_id rotation, early SteamID, and Steam Guard progress callbacks."
     )
     return 0
 
