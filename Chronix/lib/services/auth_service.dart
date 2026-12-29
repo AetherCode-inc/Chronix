@@ -27,7 +27,6 @@ class AuthService {
   static const String _mobileCredentialTokenKey = 'chronix.mobile.steam_refresh_token';
   static const FlutterSecureStorage _mobileStorage = FlutterSecureStorage();
   static const MethodChannel _androidSteamAuthChannel = MethodChannel('com.chronix/steam_auth');
-  static const MethodChannel _androidBackgroundChannel = MethodChannel('com.chronix/background');
   static const EventChannel _androidSteamAuthEvents = EventChannel('com.chronix/steam_auth_events');
 
   final http.Client _client;
@@ -73,7 +72,9 @@ class AuthService {
     final username = await _mobileStorage.read(key: _mobileCredentialUsernameKey);
     final refreshToken = await _mobileStorage.read(key: _mobileCredentialTokenKey);
     if (username == null || username.isEmpty ||
-        refreshToken == null || refreshToken.isEmpty) return null;
+        refreshToken == null || refreshToken.isEmpty) {
+      return null;
+    }
     return <String, String>{
       'username': username,
       'refreshToken': refreshToken,
