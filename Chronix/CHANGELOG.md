@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.90 Beta — Android Steam presence initialization (2026-12-29)
+
+- Add a persistent sign-in hint recommending that users disable VPN when Steam login fails.
+- Wait for both Steam CM logon and the native AccountInfo event before marking the Android session ready, publishing Online presence, or allowing the active AppID list to be submitted.
+- Match the Android presence initialization order to the Windows SteamKit2 helper and add a Go regression test for both event arrival orders.
+- Keep the Windows application source, SteamKit2 helper, and Windows release assets unchanged.
+
+
 ## v0.80 Beta — Android Steam Guard recovery and in-app updates (2026-12-29)
 
 - Add an in-app Android update checker that discovers newer Beta/stable APKs from GitHub Releases, downloads them into the app cache, verifies the published SHA-256 digest when available, and hands installation to Android's system package installer after explicit user permission.

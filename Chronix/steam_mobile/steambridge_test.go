@@ -124,3 +124,25 @@ func TestConnectSteamRetryStopsWhenCancelled(t *testing.T) {
 		t.Fatalf("connectSteamWithRetry attempts = %d, want 1", attempts)
 	}
 }
+
+func TestSteamPresenceLoginGateWaitsForBothEvents(t *testing.T) {
+	var logonFirst steamPresenceLoginGate
+	logonFirst.markLoggedOn()
+	if logonFirst.ready() {
+		t.Fatal("presence gate opened before AccountInfoEvent")
+	}
+	logonFirst.markAccountInfoReceived()
+	if !logonFirst.ready() {
+		t.Fatal("presence gate did not open after both events")
+	}
+
+	var accountInfoFirst steamPresenceLoginGate
+	accountInfoFirst.markAccountInfoReceived()
+	if accountInfoFirst.ready() {
+		t.Fatal("presence gate opened before LoggedOnEvent")
+	}
+	accountInfoFirst.markLoggedOn()
+	if !accountInfoFirst.ready() {
+		t.Fatal("presence gate did not open when LoggedOnEvent arrived second")
+	}
+}

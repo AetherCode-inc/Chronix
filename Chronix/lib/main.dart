@@ -2094,6 +2094,39 @@ class _ChronixHomePageState extends State<ChronixHomePage> {
               ),
               style: const TextStyle(color: Color(0xFFA7B0C4), fontSize: 12, height: 1.5),
             ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF201B35),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF59477E)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.info_outline_rounded,
+                    color: Color(0xFFD1C4FF),
+                    size: 19,
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      _tr(
+                        'Попробуйте отключить VPN, если появляется ошибка входа.',
+                        'Try disabling your VPN if a sign-in error appears.',
+                      ),
+                      style: const TextStyle(
+                        color: Color(0xFFD5CBEF),
+                        fontSize: 12,
+                        height: 1.45,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             const SizedBox(height: 16),
             TextField(
               controller: _steamUsernameController,

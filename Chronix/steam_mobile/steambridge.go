@@ -30,6 +30,25 @@ type SteamBridge struct {
 	playingRefreshRequired bool
 }
 
+// steamPresenceLoginGate prevents game status from being sent before Steam has
+// completed both CM logon and account initialization.
+type steamPresenceLoginGate struct {
+	loggedOn           bool
+	accountInfoReceived bool
+}
+
+func (gate *steamPresenceLoginGate) markLoggedOn() {
+	gate.loggedOn = true
+}
+
+func (gate *steamPresenceLoginGate) markAccountInfoReceived() {
+	gate.accountInfoReceived = true
+}
+
+func (gate *steamPresenceLoginGate) ready() bool {
+	return gate.loggedOn && gate.accountInfoReceived
+}
+
 // NewSteamBridge creates a bridge for one active Android Steam session.
 func NewSteamBridge() *SteamBridge {
 	return &SteamBridge{
@@ -247,6 +266,29 @@ func (b *SteamBridge) run(
 	loginTimer := time.NewTimer(75 * time.Second)
 	defer loginTimer.Stop()
 	loggedIn := false
+	loginGate := steamPresenceLoginGate{}
+	var steamID uint64
+
+	publishAuthenticated := func() {
+		if loggedIn || !loginGate.ready() || steamID == 0 {
+			return
+		}
+
+		// Match the working Windows client: wait for AccountInfo before
+		// publishing Online, then allow the service to submit the AppID list.
+		client.Social.SetPersonaState(steamlang.EPersonaState_Online)
+		loggedIn = true
+		b.mu.Lock()
+		if b.client == client {
+			b.loggedIn = true
+		}
+		b.mu.Unlock()
+		b.emit(map[string]any{
+			"type": "authenticated",
+			"steamId": fmt.Sprintf("%d", steamID),
+		})
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -255,7 +297,7 @@ func (b *SteamBridge) run(
 			if !loggedIn {
 				b.emit(map[string]any{
 					"type": "error",
-					"message": "Steam не подтвердил вход за отведённое время. Повтори попытку.",
+					"message": "Steam не завершил вход и инициализацию аккаунта за отведённое время. Повтори попытку.",
 				})
 			}
 			return
@@ -263,15 +305,9 @@ func (b *SteamBridge) run(
 			switch value := event.(type) {
 			case *steam.LoggedOnEvent:
 				if !loggedIn {
-					loggedIn = true
-					b.mu.Lock()
-					if b.client == client {
-						b.loggedIn = true
-					}
-					b.mu.Unlock()
 					// The CM response header carries the authenticated SteamID.
 					// ClientSteamId is the ID supplied by the client in the request.
-					steamID := client.SteamId().ToUint64()
+					steamID = client.SteamId().ToUint64()
 					if steamID == 0 {
 						steamID = value.ClientSteamId.ToUint64()
 					}
@@ -282,16 +318,12 @@ func (b *SteamBridge) run(
 						})
 						return
 					}
-
-					// Match the working Windows client and standard go-steam
-					// login flow: publish an Online persona before game status.
-					client.Social.SetPersonaState(steamlang.EPersonaState_Online)
-
-					b.emit(map[string]any{
-						"type": "authenticated",
-						"steamId": fmt.Sprintf("%d", steamID),
-					})
+					loginGate.markLoggedOn()
+					publishAuthenticated()
 				}
+			case *steam.AccountInfoEvent:
+				loginGate.markAccountInfoReceived()
+				publishAuthenticated()
 			case *steam.LogOnFailedEvent:
 				b.emit(map[string]any{
 					"type": "error",
